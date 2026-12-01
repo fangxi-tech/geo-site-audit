@@ -1,4 +1,5 @@
-// RFC 9309 compliant robots.txt parser and longest-prefix matcher (zero dependencies).
+// RFC 9309 robots.txt parser: exact product-token group matching and longest-match rule
+// precedence (zero dependencies).
 // Reference: https://www.rfc-editor.org/rfc/rfc9309.html
 
 const MAX_ROBOTS_BYTES = 500 * 1024; // RFC 9309 Section 2.5 recommends at least 500 KiB
@@ -176,13 +177,21 @@ export function parseRobotsTxt(input) {
   };
 }
 
+/** Product token of a `User-agent:` line value: its leading token characters, lowercased. */
+function productToken(agentValue) {
+  const m = /^[a-z0-9_-]+/.exec(String(agentValue).toLowerCase());
+  return m ? m[0] : String(agentValue).toLowerCase();
+}
+
 /**
  * Evaluate a single product token against a parsed robots.txt for a URL/path.
  * Per RFC 9309:
- * - Match agent names case-insensitively.
- * - Prefer the most specific matching group (exact token or longest product prefix);
- *   fall back to `*` ONLY when no specific group matches.
+ * - Match agent names case-insensitively on the exact product token. `User-agent: GPT` does
+ *   not govern `GPTBot`, and `User-agent: Claude` does not govern `Claude-SearchBot`.
+ * - Fall back to `*` ONLY when no group names the token.
  * - Within matching rules, highest octet length wins; `Allow` wins an exact tie.
+ * Groups whose token merely shares a prefix are returned as `ignoredSimilarGroups` so a
+ * report can show that a near-miss rule exists but does not apply.
  */
 export function evaluateRobots(parsed, botToken, urlOrPath) {
   const token = String(botToken || '*').trim().toLowerCase();
@@ -191,26 +200,27 @@ export function evaluateRobots(parsed, botToken, urlOrPath) {
   let matchedAgent = null;
   let rules = null;
 
-  if (parsed.groups.has(token)) {
-    matchedAgent = token;
-    rules = parsed.groups.get(token);
-  } else {
-    // RFC 9309 allows matching prefix tokens (e.g. product token "googlebot-news" -> "googlebot")
-    let bestPrefix = '';
-    for (const key of parsed.groups.keys()) {
-      if (key === '*') continue;
-      if (token.startsWith(key) && key.length > bestPrefix.length) {
-        bestPrefix = key;
-      }
-    }
-    if (bestPrefix) {
-      matchedAgent = bestPrefix;
-      rules = parsed.groups.get(bestPrefix);
-    } else if (parsed.groups.has('*')) {
-      matchedAgent = '*';
-      rules = parsed.groups.get('*');
+  const ignoredSimilarGroups = [];
+  const matchingRules = [];
+  for (const [key, groupRules] of parsed.groups) {
+    if (key === '*') continue;
+    const groupToken = productToken(key);
+    if (groupToken === token) {
+      matchedAgent = token;
+      matchingRules.push(...groupRules);
+    } else if (token !== '*' && (token.startsWith(groupToken) || groupToken.startsWith(token))) {
+      ignoredSimilarGroups.push(key);
     }
   }
+  if (matchedAgent) {
+    rules = matchingRules;
+  } else if (parsed.groups.has('*')) {
+    matchedAgent = '*';
+    rules = parsed.groups.get('*');
+  }
+  const similarNote = ignoredSimilarGroups.length
+    ? ` (similar group${ignoredSimilarGroups.length > 1 ? 's' : ''} ${ignoredSimilarGroups.map(g => `"${g}"`).join(', ')} ignored: RFC 9309 matches the exact product token)`
+    : '';
 
   if (!rules || rules.length === 0) {
     return {
@@ -219,9 +229,10 @@ export function evaluateRobots(parsed, botToken, urlOrPath) {
       matchedGroup: matchedAgent,
       matchedRule: null,
       target,
+      ignoredSimilarGroups,
       reason: matchedAgent
-        ? `Matched User-agent: ${matchedAgent}, no disallow rule matched ${target}`
-        : `No matching User-agent group in robots.txt; default allow`,
+        ? `Matched User-agent: ${matchedAgent}, no disallow rule matched ${target}${similarNote}`
+        : `No matching User-agent group in robots.txt; default allow${similarNote}`,
     };
   }
 
@@ -246,7 +257,8 @@ export function evaluateRobots(parsed, botToken, urlOrPath) {
       matchedGroup: matchedAgent,
       matchedRule: null,
       target,
-      reason: `Matched User-agent: ${matchedAgent}, no rule matched ${target}; default allow`,
+      ignoredSimilarGroups,
+      reason: `Matched User-agent: ${matchedAgent}, no rule matched ${target}; default allow${similarNote}`,
     };
   }
 
@@ -263,7 +275,8 @@ export function evaluateRobots(parsed, botToken, urlOrPath) {
       line: winner.line,
     },
     target,
-    reason: `User-agent: ${matchedAgent} -> ${winner.type === 'allow' ? 'Allow' : 'Disallow'}: ${winner.rawPattern} (line ${winner.line})`,
+    ignoredSimilarGroups,
+    reason: `User-agent: ${matchedAgent} -> ${winner.type === 'allow' ? 'Allow' : 'Disallow'}: ${winner.rawPattern} (line ${winner.line})${similarNote}`,
   };
 }
 

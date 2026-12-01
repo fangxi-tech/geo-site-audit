@@ -125,6 +125,18 @@ function startFixtureServer(mode = 'healthy') {
       res.end('refused');
       return;
     }
+    if (path === '/canonical-elsewhere/' || path === '/canonical-query/' || path === '/hreflang-ok/' || path === '/hreflang-broken/') {
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      const head = {
+        '/canonical-elsewhere/': `<link rel="canonical" href="${origin}/docs/public/specs/">`,
+        '/canonical-query/': `<link rel="canonical" href="${origin}/canonical-query/">`,
+        '/hreflang-ok/': `<link rel="canonical" href="${origin}/hreflang-ok/"><link rel="alternate" hreflang="en" href="${origin}/hreflang-ok/"><link rel="alternate" hreflang="zh-CN" href="${origin}/zh/hreflang-ok/"><link rel="alternate" hreflang="x-default" href="${origin}/hreflang-ok/">`,
+        '/hreflang-broken/': `<link rel="canonical" href="${origin}/hreflang-broken/"><link rel="alternate" hreflang="english" href="${origin}/en/"><link rel="alternate" hreflang="zh-CN" href="${origin}/zh/a/"><link rel="alternate" hreflang="zh-cn" href="${origin}/zh/b/">`,
+      }[path];
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html lang="en"><head><title>Identity Fixture</title>${head}</head><body><main><h1>Page Identity Fixture</h1><p>This server-rendered fixture carries complete specifications, verified voltage parameters, certification numbers, and warranty terms in its initial HTML so that only the canonical and hreflang annotations under test differ between the fixture variants.</p></main></body></html>`);
+      return;
+    }
     if (path === '/empty-html/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end('');
@@ -530,6 +542,78 @@ test('a challenged redirect target still gets its robots.txt checked and still d
     assert.ok(!report.siteFindings.some(f => f.id === 'SITEMAP_SAMPLE_EMPTY'));
   } finally {
     await apex.close();
+    await srv.close();
+  }
+});
+
+test('flags a canonical that points at another page, but not one that only drops the query string', async () => {
+  const srv = await startFixtureServer('healthy');
+  try {
+    const elsewhere = createMemoryIO();
+    await runCli([`${srv.origin}/canonical-elsewhere/`, '--allow-private', '--json'], elsewhere);
+    const elsewhereReport = JSON.parse(elsewhere.getOut());
+    const finding = elsewhereReport.pages[0].findings.find(f => f.id === 'CANONICAL_POINTS_ELSEWHERE');
+    assert.ok(finding);
+    assert.equal(finding.severity, 'warn');
+    assert.equal(elsewhereReport.readiness.score, 100); // advisory: outside the four core checks
+
+    const query = createMemoryIO();
+    await runCli([`${srv.origin}/canonical-query/?utm_source=newsletter`, '--allow-private', '--json'], query);
+    const ids = JSON.parse(query.getOut()).pages[0].findings.map(f => f.id);
+    assert.ok(!ids.includes('CANONICAL_POINTS_ELSEWHERE'));
+    assert.ok(!ids.includes('CANONICAL_MISSING'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('validates hreflang syntax, one URL per code, and the self-reference', async () => {
+  const srv = await startFixtureServer('healthy');
+  try {
+    const ok = createMemoryIO();
+    await runCli([`${srv.origin}/hreflang-ok/`, '--allow-private', '--json'], ok);
+    assert.ok(!JSON.parse(ok.getOut()).pages[0].findings.some(f => f.id === 'HREFLANG_INCONSISTENT'));
+
+    const broken = createMemoryIO();
+    await runCli([`${srv.origin}/hreflang-broken/`, '--allow-private', '--json'], broken);
+    const finding = JSON.parse(broken.getOut()).pages[0].findings.find(f => f.id === 'HREFLANG_INCONSISTENT');
+    assert.ok(finding);
+    assert.ok(finding.evidence.includes('invalid language code(s): english'));
+    assert.ok(finding.evidence.includes('more than one URL: zh-cn'));
+    assert.ok(finding.evidence.includes('missing self-reference'));
+
+    // Pages without hreflang annotations are not nagged about them.
+    const none = createMemoryIO();
+    await runCli([`${srv.origin}/docs/public/specs/`, '--allow-private', '--json'], none);
+    assert.ok(!JSON.parse(none.getOut()).pages[0].findings.some(f => f.id === 'HREFLANG_INCONSISTENT'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('--bot is resolved against the catalog: case-insensitive, typos and non-search bots are flagged', async () => {
+  const srv = await startFixtureServer('healthy');
+  try {
+    const run = async bot => {
+      const io = createMemoryIO();
+      await runCli([`${srv.origin}/docs/public/specs/`, '--allow-private', '--bot', bot, '--json'], io);
+      return JSON.parse(io.getOut());
+    };
+
+    const lower = await run('oai-searchbot');
+    assert.equal(lower.evaluatedBot, 'OAI-SearchBot');
+    assert.deepEqual(lower.evaluatedBotInfo, { known: true, vendor: 'OpenAI', purpose: 'search' });
+    assert.ok(!lower.siteFindings.some(f => f.id.startsWith('EVALUATED_BOT_')));
+
+    const typo = await run('OAI-SearchBott');
+    assert.equal(typo.evaluatedBotInfo.known, false);
+    assert.ok(typo.siteFindings.some(f => f.id === 'EVALUATED_BOT_UNKNOWN' && f.severity === 'warn'));
+
+    const training = await run('gptbot');
+    assert.equal(training.evaluatedBot, 'GPTBot');
+    assert.equal(training.readiness.score, 0); // the fixture robots.txt disallows GPTBot
+    assert.ok(training.siteFindings.some(f => f.id === 'EVALUATED_BOT_NOT_SEARCH'));
+  } finally {
     await srv.close();
   }
 });

@@ -52,3 +52,15 @@ Scores from 1.1.0 are not directly comparable with 1.0.0 for the affected pages:
 | Audit user-agent receives `403` / `429` or a bot challenge | `0` (`blocked`), exit `1` with `--fail-below` | `null` (`undetermined`), exit `2` with `--fail-below` |
 | JavaScript shell or login wall, other checks pass | `75` (`needs-attention`) | `25` (`blocked`) |
 | `max-snippet:-1`, positive `max-snippet`, or `data-nosnippet` only | `87.5` | `100` |
+
+## 5. Behavior Changes in 1.2.0
+
+| Situation | 1.1.0 | 1.2.0 |
+| --- | --- | --- |
+| `User-agent: GPT` (or `Claude`, ...) with `--bot GPTBot` | Treated as the bot's group by prefix | Ignored; the exact product token is required, and the ignored group is named in the evidence |
+| X-Robots-Tag / meta scoped to a bot whose name is a prefix of the evaluated bot | Applied | Not applied |
+| Page in GBK, GB18030, Big5, or another declared non-UTF-8 encoding | Decoded as UTF-8 (garbled titles and headings) | Decoded with the declared `charset` (header, BOM, or `<meta>`) |
+| `@id` reference to an entity nested in another node, or defined on another page | `JSONLD_UNRESOLVED_ID` | Resolved, or counted as an external reference |
+| Sitemap listing only localhost URLs | `SITEMAP_MISSING_OR_EMPTY` | `SITEMAP_LOCALHOST_URL` |
+
+New advisory findings, none of which change the score: `CANONICAL_POINTS_ELSEWHERE`, `HREFLANG_INCONSISTENT`, `EVALUATED_BOT_UNKNOWN`, `EVALUATED_BOT_NOT_SEARCH`.

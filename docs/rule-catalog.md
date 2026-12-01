@@ -5,13 +5,17 @@ Every finding emitted by `geo-site-audit` carries a stable rule ID, observed evi
 ## Access & Robots (`access`)
 
 ### `ROBOTS_ALLOW`
-- **Checks**: RFC 9309 longest-prefix match against `/robots.txt` for the evaluated search bot (`--bot`).
+- **Checks**: RFC 9309 longest-match rule precedence against `/robots.txt` for the evaluated search bot (`--bot`). Groups are selected by exact, case-insensitive product token: `User-agent: GPT` does not govern `GPTBot`. A look-alike group that was ignored is named in the evidence. A version suffix (`Googlebot/2.1`) is not part of the token.
 - **Source**: [RFC 9309 — Robots Exclusion Protocol](https://www.rfc-editor.org/rfc/rfc9309.html)
 - **Fix**: Add an explicit `Allow` rule for the target search bot (e.g., `OAI-SearchBot`, `PerplexityBot`, `Claude-SearchBot`) on public paths while keeping training bots (`GPTBot`, `ClaudeBot`) configured independently.
 
 ### `ROBOTS_UNAVAILABLE`
 - **Checks**: `/robots.txt` returned `401`, `403`, `429`, `5xx`, network error, or a `200 OK` HTML SPA fallback. Also raised for the `/robots.txt` of a cross-origin redirect target.
 - **Fix**: Serve `/robots.txt` with `HTTP 200` and `Content-Type: text/plain; charset=utf-8` (or a true `404` when absent).
+
+### `EVALUATED_BOT_UNKNOWN` / `EVALUATED_BOT_NOT_SEARCH`
+- **Checks**: `--bot` is resolved case-insensitively against [`data/bots.json`](../data/bots.json). An unknown token (often a typo) is still evaluated as given but flagged; a known token whose purpose is not `search` (for example `GPTBot`) is flagged because blocking it is a legitimate choice that does not affect search visibility.
+- **Fix**: Correct the spelling, or grade against a search crawler.
 
 ### `AUDIT_AGENT_DISALLOWED`
 - **Checks**: `/robots.txt` disallows `geo-site-audit`'s own outbound user-agent token.
@@ -35,9 +39,14 @@ Every finding emitted by `geo-site-audit` carries a stable rule ID, observed evi
 - **Source**: [Google robots meta tag, `data-nosnippet`, and `X-Robots-Tag` specifications](https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag)
 - **Fix**: Remove `noindex` / `none` from intended public landing pages; remove `nosnippet` / `max-snippet:0` if factual passages should remain quotable.
 
-### `CANONICAL_MISSING` / `CANONICAL_CONFLICT` / `CANONICAL_CROSS_DOMAIN`
+### `CANONICAL_MISSING` / `CANONICAL_CONFLICT` / `CANONICAL_CROSS_DOMAIN` / `CANONICAL_POINTS_ELSEWHERE`
 - **Checks**: `<link rel="canonical">` and HTTP `Link: <...>; rel="canonical"` headers.
+- **`CANONICAL_POINTS_ELSEWHERE`**: the single canonical is on this origin but has a different path, so this URL asks to be indexed as another page. A canonical that only drops the query string (tracking parameters) is not flagged. Advisory; outside the four core checks.
 - **Fix**: Emit one consistent canonical URL pointing to the preferred production HTTPS URL.
+
+### `HREFLANG_INCONSISTENT`
+- **Checks**: `<link rel="alternate" hreflang>` annotations, when present: language(-region) code syntax, one URL per code, and an entry that points back to this page (or its canonical). Return-tag reciprocity would require fetching the alternates and is not checked.
+- **Fix**: Use valid codes such as `en`, `zh-CN`, or `x-default`, and include a self-referencing entry on every language version.
 
 ### `HTML_LANG_MISSING`
 - **Checks**: Presence of `lang` on the root `<html>` tag.
@@ -58,13 +67,15 @@ Every finding emitted by `geo-site-audit` carries a stable rule ID, observed evi
 ## Structured Data (`structured-data`)
 
 ### `JSONLD_VALID` / `JSONLD_ABSENT` / `JSONLD_MALFORMED` / `JSONLD_UNRESOLVED_ID` / `JSONLD_MISSING_REQUIRED`
-- **Checks**: Independent parsing of every `<script type="application/ld+json">` block, supporting `@graph`, top-level arrays, `@type` arrays, local `@id` resolution, and documented Schema.org profiles (`Organization`, `WebSite`, `Article`, `NewsArticle`, `Product`, `Service`, `FAQPage`, `BreadcrumbList`).
-- **Fix**: Fix invalid JSON syntax, resolve dangling local `@id` references, and populate required fields consistent with visible page content.
+- **Checks**: Independent parsing of every `<script type="application/ld+json">` block, supporting `@graph`, top-level arrays, `@type` arrays, same-document `@id` resolution, and documented Schema.org profiles (`Organization`, `WebSite`, `Article`, `NewsArticle`, `Product`, `Service`, `FAQPage`, `BreadcrumbList`).
+- **`JSONLD_UNRESOLVED_ID`** applies only to same-document references: a bare `#fragment`, or an absolute `@id` whose URL (minus fragment) is this page. An entity defined anywhere in the page, including nested inside another node, resolves it. A reference to an entity on another page, such as a site-wide `https://example.com/#organization` defined on the homepage, is counted as `externalRefCount` and not flagged.
+- **Fix**: Fix invalid JSON syntax, resolve dangling same-document `@id` references, and populate required fields consistent with visible page content.
 
 ## Sitemap & Alternate Representations (`sitemap`, `alternates`, `citation-evidence`)
 
 ### `SITEMAP_DISCOVERED` / `SITEMAP_MISSING_OR_EMPTY` / `SITEMAP_LOCALHOST_URL` / `SITEMAP_SAMPLE_EMPTY`
 - **Checks**: `Sitemap:` declarations in `/robots.txt` with `/sitemap.xml` fallback; handles `<urlset>`, `<sitemapindex>`, namespaces, gzip, and cycle detection. Only URLs on the origin that served the primary page (after redirects) are in scope.
+- **`SITEMAP_LOCALHOST_URL`** takes precedence over `SITEMAP_MISSING_OR_EMPTY`, so a sitemap generated with a development base URL is reported as a leak even when it lists nothing else.
 - **`SITEMAP_SAMPLE_EMPTY`**: `--sitemap-sample N` was requested but no URL could be sampled (for example, the sitemap lists `http://` URLs on an `https://` site, or a different host), so the score covers the primary URL only.
 - **Fix**: Publish a clean `/sitemap.xml` with canonical public HTTPS URLs only.
 

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { buildSitemapFindings } from '../src/audit.js';
 import { gzipSync } from 'node:zlib';
 import { parseSitemapXml, discoverSitemaps, deterministicSampleUrls } from '../src/sitemap.js';
 
@@ -61,4 +62,31 @@ test('discoverSitemaps flags leaked localhost URLs on production origins', async
   const res = await discoverSitemaps({ origin: 'https://example.com', declaredSitemaps: ['https://example.com/sitemap.xml'], fetcher });
   assert.deepEqual(res.localhostUrls, ['http://localhost:3000/secret-draft']);
   assert.equal(res.urls.length, 1);
+});
+
+test('a sitemap that lists only localhost URLs is reported as a localhost leak, not as empty', () => {
+  const base = { discoveredCount: 1, readCount: 1, outOfScopeCount: 0, truncatedBranches: 0 };
+  const onlyLocalhost = buildSitemapFindings({
+    siteOrigin: 'https://example.com',
+    sitemap: { ...base, urls: [], localhostUrls: ['http://localhost:3000/a', 'http://localhost:3000/b'] },
+  });
+  assert.deepEqual(onlyLocalhost.map(f => `${f.severity}:${f.id}`), ['fail:SITEMAP_LOCALHOST_URL']);
+  assert.ok(onlyLocalhost[0].evidence.includes('2 localhost URL(s)'));
+
+  const mixed = buildSitemapFindings({
+    siteOrigin: 'https://example.com',
+    sitemap: { ...base, urls: [{ loc: 'https://example.com/a' }], localhostUrls: ['http://localhost:3000/b'] },
+  });
+  assert.deepEqual(mixed.map(f => f.id), ['SITEMAP_LOCALHOST_URL']);
+
+  const empty = buildSitemapFindings({ siteOrigin: 'https://example.com', sitemap: { ...base, urls: [], localhostUrls: [] } });
+  assert.deepEqual(empty.map(f => `${f.severity}:${f.id}`), ['warn:SITEMAP_MISSING_OR_EMPTY']);
+
+  const healthy = buildSitemapFindings({
+    siteOrigin: 'https://example.com',
+    sitemap: { ...base, urls: [{ loc: 'https://example.com/a' }], localhostUrls: [] },
+    sitemapSample: 2,
+    sampledCount: 0,
+  });
+  assert.deepEqual(healthy.map(f => f.id), ['SITEMAP_DISCOVERED', 'SITEMAP_SAMPLE_EMPTY']);
 });
