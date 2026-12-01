@@ -28,6 +28,8 @@ const ROBOT_PARAM_DIRECTIVES = new Set([
   'unavailable_after',
 ]);
 
+const MAX_SNIPPET_RE = /^max-snippet\s*:\s*(-?\d+)$/;
+
 export function parseXRobotsHeaders(headerValues = []) {
   const out = [];
   for (const raw of headerValues) {
@@ -92,18 +94,60 @@ function evaluateIndexingDirectives(xRobots, metaRobots, botToken) {
   }
 
   const noindexHits = [];
-  const snippetRestrictions = [];
+  const snippetRestrictions = []; // snippets fully disabled: `nosnippet` or `max-snippet:0`
+  const snippetLimits = []; // positive length caps (descriptive only)
   for (const entry of applicable) {
     for (const d of entry.directives) {
       if (d === 'noindex' || d === 'none') {
         noindexHits.push(`${entry.source} (${entry.bot}): ${d}`);
       }
-      if (d === 'nosnippet' || d.startsWith('max-snippet:')) {
+      // `max-snippet:-1` means "no limit" (the default emitted by Yoast SEO / Rank Math) and a
+      // positive value only caps snippet length, so neither one disables quoting.
+      const maxSnippet = MAX_SNIPPET_RE.exec(d);
+      const maxSnippetValue = maxSnippet ? Number(maxSnippet[1]) : null;
+      if (d === 'nosnippet' || maxSnippetValue === 0) {
         snippetRestrictions.push(`${entry.source} (${entry.bot}): ${d}`);
+      } else if (maxSnippetValue !== null && maxSnippetValue > 0) {
+        snippetLimits.push(`${entry.source} (${entry.bot}): ${d}`);
       }
     }
   }
-  return { applicable, noindexHits, snippetRestrictions };
+  return { applicable, noindexHits, snippetRestrictions, snippetLimits };
+}
+
+/**
+ * Decide whether a response looks like bot mitigation aimed at this audit client rather than
+ * a property of the page. Such a response says nothing reliable about what a vendor search
+ * crawler receives from the same edge, so it must not be scored as a confirmed blocker.
+ * Signals: Cloudflare's documented `cf-mitigated: challenge` header (any status), a 403 / 429,
+ * or challenge/interstitial markup on a 2xx response. Markup alone never reclassifies other
+ * statuses: a 404 or 5xx error page that happens to say "access denied" or "captcha" stays a
+ * confirmed delivery failure.
+ */
+function detectAuditMitigation(res, parsedHtml) {
+  const mitigated = getHeaderValues(res.headers, 'cf-mitigated').join(',').toLowerCase();
+  if (mitigated.includes('challenge')) return 'cf-mitigated: challenge response header';
+  const refused = res.status === 403 || res.status === 429;
+  if ((res.ok || refused) && parsedHtml?.readability.probableChallenge) return 'challenge or interstitial page markup';
+  if (refused) return `HTTP ${res.status} without challenge markup`;
+  return null;
+}
+
+function buildBotMatrix(parsedRobots, url) {
+  return botsCatalog.bots.map(bot => {
+    const ev = evaluateRobots(parsedRobots, bot.token, url);
+    return {
+      token: bot.token,
+      vendor: bot.vendor,
+      purpose: bot.purpose,
+      verified: bot.verified,
+      decision: ev.decision,
+      matchedGroup: ev.matchedGroup,
+      matchedRule: ev.matchedRule,
+      reason: ev.reason,
+      aiSurfaceNote: bot.aiSurfaceNote || null,
+    };
+  });
 }
 
 function makeFinding(id, category, severity, url, summary, evidence, remediation, docsAnchor) {
@@ -150,7 +194,7 @@ async function auditAlternateFile(url, expectedKind, fetcher) {
   };
 }
 
-async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgentToken }) {
+async function auditSinglePage({ url, selectedBot, robotsState, getRobotsState, fetcher, ownAgentToken }) {
   const findings = [];
   const coreChecks = {
     HTTP_DELIVERY: 'unknown',
@@ -187,20 +231,7 @@ async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgen
       ));
     }
 
-    for (const bot of botsCatalog.bots) {
-      const ev = evaluateRobots(robotsState.parsed, bot.token, url);
-      botMatrix.push({
-        token: bot.token,
-        vendor: bot.vendor,
-        purpose: bot.purpose,
-        verified: bot.verified,
-        decision: ev.decision,
-        matchedGroup: ev.matchedGroup,
-        matchedRule: ev.matchedRule,
-        reason: ev.reason,
-        aiSurfaceNote: bot.aiSurfaceNote || null,
-      });
-    }
+    botMatrix.push(...buildBotMatrix(robotsState.parsed, url));
   } else {
     coreChecks.ROBOTS_ALLOW = 'unknown';
     findings.push(makeFinding(
@@ -243,6 +274,11 @@ async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgen
   const ctLower = (res.contentType || '').toLowerCase();
   const isHtml = ctLower.includes('text/html') || ctLower.includes('application/xhtml+xml');
 
+  // 3) Analyze initial HTML (also for non-2xx bodies, so challenge pages can be recognized)
+  // An empty body is analyzed too, so a blank 200 page is reported as thin content.
+  const parsedHtml = !res.error && isHtml ? analyzeHtml(res.bodyText || '', finalUrl) : null;
+  const auditMitigation = res.error ? null : detectAuditMitigation(res, parsedHtml);
+
   if (res.error) {
     coreChecks.HTTP_DELIVERY = 'fail';
     findings.push(makeFinding(
@@ -250,6 +286,18 @@ async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgen
       'Failed to fetch URL over HTTP',
       res.error,
       'Verify DNS, TLS certificate, server availability, and response latency within the configured timeout.'
+    ));
+  } else if (auditMitigation) {
+    // Leave HTTP_DELIVERY (and the checks that depend on the real page) unknown: the page score
+    // becomes undetermined instead of a false "blocked".
+    const challenged = auditMitigation.startsWith('cf-mitigated') || auditMitigation.startsWith('challenge');
+    findings.push(makeFinding(
+      challenged ? 'PROBABLE_CHALLENGE_PAGE' : 'AUDIT_FETCH_BLOCKED', 'access', 'warn', finalUrl,
+      challenged
+        ? `Audit request received a bot challenge or interstitial (HTTP ${res.status}); page readiness is undetermined`
+        : `Audit request was refused with HTTP ${res.status}; page readiness is undetermined`,
+      `Signal: ${auditMitigation}${parsedHtml ? ` | Title: "${parsedHtml.title}" | Excerpt: "${parsedHtml.readability.excerpt.slice(0, 120)}"` : ''}. This applies to the audit user-agent only and does not prove that ${selectedBot} is blocked.`,
+      `Check WAF/CDN bot rules and server logs for ${selectedBot} requests, and allow verified search crawlers on public paths. To audit the page content itself, allowlist the audit user-agent or run from an allowed network.`
     ));
   } else if (!res.ok) {
     coreChecks.HTTP_DELIVERY = 'fail';
@@ -285,11 +333,22 @@ async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgen
     ));
   }
 
-  // If final URL changed path/origin via redirect, re-check robots against final URL if same origin
-  if (res.ok && finalUrl !== url && robotsState.parsed) {
+  // If the URL redirected, the final URL must be allowed too. A cross-origin redirect
+  // (apex -> www, http -> https, ...) is governed by the final origin's own /robots.txt.
+  // This runs for any obtained response: a Disallow on the final URL is a confirmed blocker
+  // even when that response is a 403/429 or a challenge.
+  if (!res.error && finalUrl !== url) {
     try {
-      if (new URL(finalUrl).origin === new URL(url).origin) {
-        const finalEval = evaluateRobots(robotsState.parsed, selectedBot, finalUrl);
+      const finalOrigin = new URL(finalUrl).origin;
+      const crossOrigin = finalOrigin !== new URL(url).origin;
+      const finalRobotsState = crossOrigin && getRobotsState ? await getRobotsState(finalOrigin) : robotsState;
+      if (finalRobotsState.parsed) {
+        const finalEval = evaluateRobots(finalRobotsState.parsed, selectedBot, finalUrl);
+        if (crossOrigin) {
+          // Report the policy matrix of the origin that actually serves the page.
+          botMatrix.length = 0;
+          botMatrix.push(...buildBotMatrix(finalRobotsState.parsed, finalUrl));
+        }
         if (!finalEval.allowed && coreChecks.ROBOTS_ALLOW !== 'fail') {
           coreChecks.ROBOTS_ALLOW = 'fail';
           selectedBotDecision = finalEval;
@@ -299,16 +358,26 @@ async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgen
             finalEval.reason,
             `Allow ${selectedBot} on the final canonical path ${finalEval.target}.`
           ));
+        } else if (crossOrigin && finalEval.allowed && coreChecks.ROBOTS_ALLOW === 'pass') {
+          selectedBotDecision = finalEval;
         }
+      } else if (crossOrigin && coreChecks.ROBOTS_ALLOW === 'pass') {
+        coreChecks.ROBOTS_ALLOW = 'unknown';
+        findings.push(makeFinding(
+          'ROBOTS_UNAVAILABLE', 'access', 'warn', finalUrl,
+          `Could not reliably parse /robots.txt of the redirect target ${finalOrigin} (${finalRobotsState.fetchState})`,
+          finalRobotsState.error || `HTTP ${finalRobotsState.status}`,
+          'Serve /robots.txt with HTTP 200 and Content-Type: text/plain (or 404 if intentionally absent); avoid 5xx, 403, or HTML SPA fallbacks.'
+        ));
       }
     } catch {}
   }
 
-  if (coreChecks.HTTP_DELIVERY === 'fail') {
+  if (coreChecks.HTTP_DELIVERY === 'fail' || auditMitigation) {
     return {
       url,
       finalUrl,
-      http: { status: res.status, contentType: res.contentType, redirectChain: res.redirectChain, durationMs: res.durationMs, error: res.error },
+      http: { status: res.status, contentType: res.contentType, redirectChain: res.redirectChain, durationMs: res.durationMs, error: res.error, auditMitigation },
       robots: { selectedBot, decision: selectedBotDecision, matrix: botMatrix },
       indexing: null,
       readability: null,
@@ -319,9 +388,6 @@ async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgen
       readiness: scorePage(coreChecks),
     };
   }
-
-  // 3) Analyze initial HTML
-  const parsedHtml = analyzeHtml(res.bodyText, finalUrl);
 
   // 4) Indexing & page identity
   const xRobots = parseXRobotsHeaders(getHeaderValues(res.headers, 'x-robots-tag'));
@@ -337,22 +403,29 @@ async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgen
       indexingEval.noindexHits.join('; '),
       'Remove noindex/none from X-Robots-Tag and <meta name="robots"> on public pages intended for AI search citation.'
     ));
-  } else if (indexingEval.snippetRestrictions.length > 0 || parsedHtml.dataNosnippetCount > 0) {
+  } else if (indexingEval.snippetRestrictions.length > 0) {
     coreChecks.INDEXING_ALLOW = 'warn';
-    const evidenceParts = [...indexingEval.snippetRestrictions];
-    if (parsedHtml.dataNosnippetCount > 0) evidenceParts.push(`data-nosnippet attributes: ${parsedHtml.dataNosnippetCount}`);
     findings.push(makeFinding(
       'INDEXING_SNIPPET_RESTRICTED', 'indexing', 'warn', finalUrl,
-      'Snippet/excerpt extraction is restricted by robots or data-nosnippet directives',
-      evidenceParts.join('; '),
-      'Review nosnippet / max-snippet / data-nosnippet settings if you want search engines to quote factual passages.'
+      'Page-level snippets are disabled by a nosnippet or max-snippet:0 directive',
+      indexingEval.snippetRestrictions.join('; '),
+      'Remove nosnippet / max-snippet:0 if you want search engines to quote factual passages from this page.'
     ));
   } else {
     coreChecks.INDEXING_ALLOW = 'pass';
+    // Descriptive only: a positive max-snippet cap or element-level data-nosnippet narrows what
+    // can be quoted without disabling snippets for the page, so neither lowers the score.
+    const descriptiveParts = [];
+    if (indexingEval.snippetLimits.length > 0) {
+      descriptiveParts.push(`snippet length cap: ${indexingEval.snippetLimits.join(', ')}`);
+    }
+    if (parsedHtml.dataNosnippetCount > 0) {
+      descriptiveParts.push(`data-nosnippet elements: ${parsedHtml.dataNosnippetCount} (those elements are excluded from snippets)`);
+    }
     findings.push(makeFinding(
       'INDEXING_ALLOW', 'indexing', 'pass', finalUrl,
       'No blocking noindex or nosnippet directive detected',
-      `X-Robots-Tag: ${xRobots.length ? JSON.stringify(xRobots) : 'none'}; meta robots: ${parsedHtml.metaRobots.length ? JSON.stringify(parsedHtml.metaRobots) : 'none'}`,
+      `X-Robots-Tag: ${xRobots.length ? JSON.stringify(xRobots) : 'none'}; meta robots: ${parsedHtml.metaRobots.length ? JSON.stringify(parsedHtml.metaRobots) : 'none'}${descriptiveParts.length ? `; ${descriptiveParts.join('; ')}` : ''}`,
       'No action required.'
     ));
   }
@@ -397,16 +470,7 @@ async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgen
 
   // 5) Initial-HTML readability assessment
   const r = parsedHtml.readability;
-  if (r.probableChallenge) {
-    coreChecks.HTTP_DELIVERY = 'fail';
-    coreChecks.MAIN_CONTENT = 'fail';
-    findings.push(makeFinding(
-      'PROBABLE_CHALLENGE_PAGE', 'readability', 'fail', finalUrl,
-      'Response appears to be a bot challenge or interstitial page',
-      `Title: "${parsedHtml.title}" | Excerpt: "${r.excerpt.slice(0, 120)}"`,
-      'Allow verified search crawlers past WAF/bot challenges for public content paths.'
-    ));
-  } else if (r.probableLoginWall) {
+  if (r.probableLoginWall) {
     coreChecks.MAIN_CONTENT = 'fail';
     findings.push(makeFinding(
       'PROBABLE_LOGIN_WALL', 'readability', 'fail', finalUrl,
@@ -544,6 +608,7 @@ async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgen
       metaRobots: parsedHtml.metaRobots,
       noindexHits: indexingEval.noindexHits,
       snippetRestrictions: indexingEval.snippetRestrictions,
+      snippetLimits: indexingEval.snippetLimits,
       dataNosnippetCount: parsedHtml.dataNosnippetCount,
     },
     readability: parsedHtml.readability,
@@ -578,24 +643,46 @@ export async function runAudit(inputUrl, options = {}) {
   const fetcher = (u, extra = {}) => fetchResource(u, { ...fetchOpts, ...extra });
   fetcher.options = fetchOpts;
 
-  // 1) Fetch and interpret /robots.txt for this origin
-  const robotsUrl = `${origin}/robots.txt`;
-  const robotsFetch = await fetcher(robotsUrl, { accept: 'text/plain,*/*;q=0.5', maxBytes: 512 * 1024 });
-  const robotsState = interpretRobotsFetch(robotsFetch);
+  // 1) Fetch and interpret /robots.txt (cached per origin so redirect targets reuse it)
+  const robotsCache = new Map();
+  const getRobotsState = async (targetOrigin) => {
+    if (!robotsCache.has(targetOrigin)) {
+      const robotsFetch = await fetcher(`${targetOrigin}/robots.txt`, { accept: 'text/plain,*/*;q=0.5', maxBytes: 512 * 1024 });
+      robotsCache.set(targetOrigin, interpretRobotsFetch(robotsFetch));
+    }
+    return robotsCache.get(targetOrigin);
+  };
+  const requestedRobotsState = await getRobotsState(origin);
 
   // 2) Audit the primary supplied URL
   const primaryPage = await auditSinglePage({
     url: normalizedTarget.href,
     selectedBot,
-    robotsState,
+    robotsState: requestedRobotsState,
+    getRobotsState,
     fetcher,
     ownAgentToken,
   });
 
+  // The site is scoped to the origin that actually served the primary page. When the supplied
+  // URL redirects across origins (example.com -> www.example.com, http -> https), sitemap
+  // discovery, sampling, and alternate files must follow the final origin; otherwise every
+  // sitemap URL looks out-of-scope and --sitemap-sample silently samples nothing.
+  // Any obtained response counts, including a 403/429 or challenge at the redirect target.
+  let siteOrigin = origin;
+  const primaryStatus = primaryPage.http?.status;
+  if (typeof primaryStatus === 'number') {
+    try {
+      siteOrigin = new URL(primaryPage.finalUrl).origin;
+    } catch {}
+  }
+  const robotsState = siteOrigin === origin ? requestedRobotsState : await getRobotsState(siteOrigin);
+  const robotsUrl = `${siteOrigin}/robots.txt`;
+
   // 3) Discover sitemaps (from robots.txt Sitemap: directives or /sitemap.xml fallback)
   const declaredSitemaps = robotsState.parsed?.sitemaps || [];
   const sitemap = await discoverSitemaps({
-    origin,
+    origin: siteOrigin,
     declaredSitemaps,
     fetcher,
     sameOriginOnly: true,
@@ -611,18 +698,19 @@ export async function runAudit(inputUrl, options = {}) {
       url: sampleUrl,
       selectedBot,
       robotsState,
+      getRobotsState,
       fetcher,
       ownAgentToken,
     }));
   }
 
   // 5) Optional alternate representations (/llms.txt, /llms-full.txt, declared markdown & feeds)
-  const llmsTxt = await auditAlternateFile(`${origin}/llms.txt`, 'markdown', fetcher);
-  const llmsFullTxt = await auditAlternateFile(`${origin}/llms-full.txt`, 'markdown', fetcher);
+  const llmsTxt = await auditAlternateFile(`${siteOrigin}/llms.txt`, 'markdown', fetcher);
+  const llmsFullTxt = await auditAlternateFile(`${siteOrigin}/llms-full.txt`, 'markdown', fetcher);
 
   const declaredMd = [];
   for (const alt of (primaryPage.alternatesDeclared?.markdown || []).slice(0, 2)) {
-    if (alt.href === `${origin}/llms.txt` || alt.href === `${origin}/llms-full.txt`) {
+    if (alt.href === `${siteOrigin}/llms.txt` || alt.href === `${siteOrigin}/llms-full.txt`) {
       declaredMd.push({ ...alt, reusedFromRoot: true, state: alt.href.endsWith('/llms.txt') ? llmsTxt.state : llmsFullTxt.state });
     } else {
       declaredMd.push({ ...alt, ...(await auditAlternateFile(alt.href, 'markdown', fetcher)) });
@@ -636,24 +724,34 @@ export async function runAudit(inputUrl, options = {}) {
   const siteFindings = [];
   if (sitemap.urls.length === 0) {
     siteFindings.push(makeFinding(
-      'SITEMAP_MISSING_OR_EMPTY', 'sitemap', 'warn', `${origin}/sitemap.xml`,
+      'SITEMAP_MISSING_OR_EMPTY', 'sitemap', 'warn', `${siteOrigin}/sitemap.xml`,
       'No valid XML sitemap URLs discovered (advisory)',
-      `Discovered ${sitemap.discoveredCount} candidate(s), read ${sitemap.readCount}, listed 0 valid same-origin URLs`,
+      `Discovered ${sitemap.discoveredCount} candidate(s), read ${sitemap.readCount}, listed 0 valid same-origin URLs for ${siteOrigin}${sitemap.outOfScopeCount ? ` (${sitemap.outOfScopeCount} entr${sitemap.outOfScopeCount === 1 ? 'y' : 'ies'} on a different scheme or host skipped)` : ''}`,
       'Publish a valid /sitemap.xml and declare it via Sitemap: in /robots.txt to accelerate URL discovery.'
     ));
   } else if (sitemap.localhostUrls.length > 0) {
     siteFindings.push(makeFinding(
-      'SITEMAP_LOCALHOST_URL', 'sitemap', 'fail', `${origin}/sitemap.xml`,
+      'SITEMAP_LOCALHOST_URL', 'sitemap', 'fail', `${siteOrigin}/sitemap.xml`,
       'Sitemap contains local development URLs',
       sitemap.localhostUrls.slice(0, 3).join(', '),
       'Ensure production sitemap.xml only emits canonical public HTTPS URLs.'
     ));
   } else {
     siteFindings.push(makeFinding(
-      'SITEMAP_DISCOVERED', 'sitemap', 'pass', `${origin}/sitemap.xml`,
+      'SITEMAP_DISCOVERED', 'sitemap', 'pass', `${siteOrigin}/sitemap.xml`,
       `Discovered ${sitemap.urls.length} same-origin URL(s) across ${sitemap.readCount} sitemap document(s)`,
       `Sampled additional pages: ${sampledPages.length} (requested --sitemap-sample ${sitemapSample})${sitemap.truncatedBranches ? `; truncated branches: ${sitemap.truncatedBranches}` : ''}`,
       'No action required.'
+    ));
+  }
+
+  // Never let a requested multi-page gate silently degrade to a single-page audit.
+  if (sitemapSample > 0 && sampledPages.length === 0) {
+    siteFindings.push(makeFinding(
+      'SITEMAP_SAMPLE_EMPTY', 'sitemap', 'warn', `${siteOrigin}/sitemap.xml`,
+      `Requested ${sitemapSample} sampled page(s) but none could be sampled; the readiness score covers the primary URL only`,
+      `Sitemap lists ${sitemap.urls.length} same-origin URL(s) for ${siteOrigin} (the audited URL itself is never re-sampled); ${sitemap.outOfScopeCount} on a different scheme or host; ${sitemap.localhostUrls.length} localhost`,
+      'List canonical URLs that share the scheme and host of the final page URL in the sitemap, or lower --sitemap-sample.'
     ));
   }
 
@@ -677,6 +775,7 @@ export async function runAudit(inputUrl, options = {}) {
     auditedAt: new Date().toISOString(),
     targetUrl: normalizedTarget.href,
     origin,
+    siteOrigin,
     evaluatedBot: selectedBot,
     limits: {
       timeoutMs,
@@ -718,6 +817,8 @@ export async function runAudit(inputUrl, options = {}) {
       'Technical readiness does not guarantee citations or rankings in any AI answer engine.',
       'Observed HTTP status applies only to the configured audit user-agent; third-party bots may encounter different edge/WAF policies.',
       'Blocking model-training bots (e.g. GPTBot, ClaudeBot) does not reduce the search-readiness score.',
+    'A 403/429 or bot challenge served to the audit user-agent leaves the score undetermined; it is not evidence that a search crawler is blocked.',
+    'A page whose initial HTML is a JavaScript shell or login wall is capped at 25/100, however clean its access configuration is.',
     ],
   };
 }

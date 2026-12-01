@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeHtml } from '../src/html.js';
+import { analyzeHtml, tokenizeHtml } from '../src/html.js';
 
 test('HTML tokenizer handles quoted >, comments, raw script tags, and mixed ZH/EN text', () => {
   const html = `<!doctype html>
@@ -85,4 +85,54 @@ test('detects probable challenge page separately from JS shell', () => {
   const res = analyzeHtml(html, 'https://blocked.example/');
   assert.equal(res.readability.probableChallenge, true);
   assert.equal(res.readability.possibleJsShell, false);
+});
+
+test('tokenizer terminates on a stray "/" inside a tag and still parses surrounding attributes', () => {
+  // Regression: a "/" not followed by ">" used to stall the attribute loop forever.
+  const cases = ['<br/ >', '<img src="a.png" / >', '<div / class="x">hi</div>', '<a href="x"/class="y">t</a>', '<p /// data-a=1 / / >z</p>'];
+  for (const snippet of cases) {
+    const tokens = tokenizeHtml(snippet);
+    assert.equal(tokens[0].type, 'start', snippet);
+  }
+  const div = tokenizeHtml('<div / class="x">hi</div>')[0];
+  assert.deepEqual(div.attrs, { class: 'x' });
+  const anchor = tokenizeHtml('<a href="x"/class="y">t</a>')[0];
+  assert.deepEqual(anchor.attrs, { href: 'x', class: 'y' });
+  assert.equal(tokenizeHtml('<img src="a.png" / >')[0].attrs.src, 'a.png');
+
+  const page = analyzeHtml('<!doctype html><html lang="en"><head><title>T</title></head><body><main><h1>Spec</h1><br/ ><p>Readable copy after a sloppy void tag.</p></main></body></html>', 'https://example.com/');
+  assert.deepEqual(page.h1s, ['Spec']);
+  assert.ok(page.readability.excerpt.includes('Readable copy'));
+});
+
+test('counts body text and <h1> when the optional <html>/<head>/<body> tags are omitted', () => {
+  const copy = 'Model X1 ships with a fifteen bar pump, PID temperature control, a two year parts warranty, and UL listing for North American outlets. '.repeat(4);
+  const noTags = analyzeHtml(`<!doctype html><title>Specs</title><h1>Model X1</h1><p>${copy}</p>`, 'https://example.com/');
+  assert.deepEqual(noTags.h1s, ['Model X1']);
+  assert.equal(noTags.readability.container, 'body-fallback');
+  assert.ok(noTags.readability.units > 60);
+  assert.equal(noTags.readability.paragraphs, 1);
+
+  const headOnly = analyzeHtml(`<!doctype html><html lang="en"><head><title>Specs</title><meta name="description" content="d"></head><main><h1>Model X1</h1><p>${copy}</p></main></html>`, 'https://example.com/');
+  assert.deepEqual(headOnly.h1s, ['Model X1']);
+  assert.equal(headOnly.readability.container, 'main-or-article');
+  assert.ok(headOnly.readability.units > 60);
+
+  // Head-level elements alone must not be mistaken for body copy.
+  const headMetaOnly = analyzeHtml('<!doctype html><title>Only a title</title><meta name="description" content="d"><script>var a = "not body text";</script>', 'https://example.com/');
+  assert.equal(headMetaOnly.readability.bodyUnits, 0);
+});
+
+test('falls back to <body> when a small <article>/<main> holds only a sliver of the page copy', () => {
+  const copy = 'This server-rendered buying guide compares voltage, plug type, certification, warranty, and consumable cost across regional editions. '.repeat(5);
+  const teaser = analyzeHtml(`<!doctype html><html lang="en"><head><title>Guide</title></head><body><h1>Buying guide</h1><div><p>${copy}</p></div><article><p>Tiny teaser card</p></article></body></html>`, 'https://example.com/');
+  assert.equal(teaser.readability.container, 'body-fallback');
+  assert.ok(teaser.readability.mainContainerShare < 0.25);
+  assert.equal(teaser.readability.units, teaser.readability.bodyUnits);
+  assert.ok(teaser.readability.units > 60);
+
+  const realArticle = analyzeHtml(`<!doctype html><html lang="en"><head><title>Guide</title></head><body><div><p>Short promo strip.</p></div><article><h1>Buying guide</h1><p>${copy}</p></article></body></html>`, 'https://example.com/');
+  assert.equal(realArticle.readability.container, 'main-or-article');
+  assert.ok(realArticle.readability.mainContainerShare >= 0.25);
+  assert.ok(realArticle.readability.units < realArticle.readability.bodyUnits);
 });

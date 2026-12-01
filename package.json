@@ -1,6 +1,6 @@
 {
   "name": "geo-site-audit",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Zero-dependency CLI to audit whether web pages are fetchable, readable from initial HTML, and citation-ready for AI search engines (GEO).",
   "type": "module",
   "engines": {

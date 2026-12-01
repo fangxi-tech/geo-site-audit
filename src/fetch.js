@@ -82,7 +82,7 @@ export async function fetchResource(url, options = {}) {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const allowPrivate = Boolean(options.allowPrivate);
-  const userAgent = options.userAgent || 'geo-site-audit/1.0.0 (+https://fangxi.tech/)';
+  const userAgent = options.userAgent || 'geo-site-audit (+https://fangxi.tech/)';
   const accept = options.accept || 'text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5';
 
   const startedAt = Date.now();
