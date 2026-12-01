@@ -81,8 +81,9 @@ function collectDefinedIds(val, ids) {
   }
 }
 
-function stripHashAndSlash(url) {
-  return String(url).split('#')[0].replace(/\/+$/, '');
+/** Document identity of a URL: everything but the fragment. Path and query are kept exactly. */
+function stripHash(url) {
+  return String(url).split('#')[0];
 }
 
 function hasValue(node, field) {
@@ -155,13 +156,13 @@ export function analyzeJsonLd(rawBlocks = [], pageUrl = '') {
     }
   };
   const definedResolved = new Set([...definedIds].map(resolveId));
-  const pageKey = pageUrl ? stripHashAndSlash(resolveId(pageUrl)) : null;
+  const pageKey = pageUrl ? stripHash(resolveId(pageUrl)) : null;
   const unresolvedRefs = [];
   let externalRefCount = 0;
   for (const ref of referencedIds) {
     const resolved = resolveId(ref);
     if (definedIds.has(ref) || definedResolved.has(resolved)) continue;
-    const sameDocument = ref.startsWith('#') || (pageKey !== null && stripHashAndSlash(resolved) === pageKey);
+    const sameDocument = ref.startsWith('#') || (pageKey !== null && stripHash(resolved) === pageKey);
     if (sameDocument) unresolvedRefs.push(ref);
     else externalRefCount += 1;
   }

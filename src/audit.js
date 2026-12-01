@@ -133,6 +133,12 @@ function detectAuditMitigation(res, parsedHtml) {
   return null;
 }
 
+/**
+ * Path with a trailing slash ignored. Deliberate tolerance for the advisory canonical and
+ * hreflang checks only: `/guide` and `/guide/` are almost always one page under two spellings,
+ * and reporting that as "canonical points to a different page" would be noise. Checks that
+ * decide document identity (JSON-LD @id scope) compare the exact path instead.
+ */
 function normalizedPath(u) {
   return u.pathname.replace(/\/+$/, '') || '/';
 }

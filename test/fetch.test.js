@@ -146,13 +146,27 @@ test('bodies are truncated at maxBytes and flagged', async () => {
   }
 });
 
-test('charset is taken from Content-Type, then BOM, then <meta>, defaulting to UTF-8', () => {
+test('charset is taken from a BOM, then Content-Type, then <meta>, defaulting to UTF-8', () => {
   assert.equal(detectCharset(Buffer.from('x'), 'text/html; charset=GB2312'), 'gb2312');
   assert.equal(detectCharset(Buffer.from('x'), 'text/html; charset="gbk"'), 'gbk');
   assert.equal(detectCharset(Buffer.from([0xef, 0xbb, 0xbf, 0x41]), 'text/html'), 'utf-8');
   assert.equal(detectCharset(Buffer.from('<html><head><meta charset="gb18030">'), 'text/html'), 'gb18030');
   assert.equal(detectCharset(Buffer.from('<meta http-equiv="Content-Type" content="text/html; charset=big5">'), ''), 'big5');
   assert.equal(detectCharset(Buffer.from('<html><head><title>plain</title>'), 'text/html'), 'utf-8');
+
+  // A BOM outranks a stale Content-Type charset, as in browsers.
+  const bomPage = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('<title>方曦</title>', 'utf8')]);
+  assert.equal(detectCharset(bomPage, 'text/html; charset=windows-1252'), 'utf-8');
+  assert.ok(decodeBody(bomPage, 'text/html; charset=windows-1252').text.includes('<title>方曦</title>'));
+  assert.equal(detectCharset(Buffer.from([0xff, 0xfe, 0x41, 0x00]), 'text/html; charset=utf-8'), 'utf-16le');
+  assert.equal(detectCharset(Buffer.from([0xfe, 0xff, 0x00, 0x41]), ''), 'utf-16be');
+
+  // A commented-out declaration is not a declaration.
+  const commented = Buffer.from('<!-- <meta charset="gbk"> --><meta charset="utf-8"><title>方曦</title>', 'utf8');
+  assert.equal(detectCharset(commented, 'text/html'), 'utf-8');
+  assert.ok(decodeBody(commented, 'text/html').text.includes('方曦'));
+  assert.equal(detectCharset(Buffer.from('<!-- <meta charset="gbk"> --><title>no real declaration</title>'), ''), 'utf-8');
+  assert.equal(detectCharset(Buffer.from('<!-- unterminated <meta charset="gbk">'), ''), 'utf-8');
 
   assert.deepEqual(decodeBody(GBK_FANGXI, 'text/html; charset=gbk'), { text: '方曦', charset: 'gbk' });
   assert.equal(decodeBody(Buffer.concat([Buffer.from('<meta charset="gb2312"><p>'), GBK_FANGXI]), 'text/html').text, '<meta charset="gb2312"><p>方曦');

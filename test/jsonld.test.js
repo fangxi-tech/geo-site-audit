@@ -66,6 +66,16 @@ test('only same-document @id references can dangle; nested definitions and cross
     ],
   })], 'https://example.com/guide/');
   assert.deepEqual(fragments.unresolvedRefs, ['#nobody']);
+
+  // Document identity is the exact URL minus the fragment: `/guide` and `/guide/` (or two
+  // different query strings) are different documents, so such a reference is external.
+  const otherSpelling = analyzeJsonLd([JSON.stringify({
+    '@context': 'https://schema.org', '@type': 'Article', headline: 'h',
+    publisher: { '@id': 'https://example.com/guide/#org' },
+    author: { '@id': 'https://example.com/guide?v=2#person' },
+  })], 'https://example.com/guide');
+  assert.deepEqual(otherSpelling.unresolvedRefs, []);
+  assert.equal(otherSpelling.externalRefCount, 2);
 });
 
 test('blocks without any object node are unassessed rather than counted as valid', () => {

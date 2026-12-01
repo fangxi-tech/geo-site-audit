@@ -41,7 +41,7 @@ Every finding emitted by `geo-site-audit` carries a stable rule ID, observed evi
 
 ### `CANONICAL_MISSING` / `CANONICAL_CONFLICT` / `CANONICAL_CROSS_DOMAIN` / `CANONICAL_POINTS_ELSEWHERE`
 - **Checks**: `<link rel="canonical">` and HTTP `Link: <...>; rel="canonical"` headers.
-- **`CANONICAL_POINTS_ELSEWHERE`**: the single canonical is on this origin but has a different path, so this URL asks to be indexed as another page. A canonical that only drops the query string (tracking parameters) is not flagged. Advisory; outside the four core checks.
+- **`CANONICAL_POINTS_ELSEWHERE`**: the single canonical is on this origin but has a different path, so this URL asks to be indexed as another page. A canonical that only drops the query string (tracking parameters), or differs only by a trailing slash, is not flagged. Advisory; outside the four core checks.
 - **Fix**: Emit one consistent canonical URL pointing to the preferred production HTTPS URL.
 
 ### `HREFLANG_INCONSISTENT`
@@ -68,7 +68,7 @@ Every finding emitted by `geo-site-audit` carries a stable rule ID, observed evi
 
 ### `JSONLD_VALID` / `JSONLD_ABSENT` / `JSONLD_MALFORMED` / `JSONLD_UNRESOLVED_ID` / `JSONLD_MISSING_REQUIRED`
 - **Checks**: Independent parsing of every `<script type="application/ld+json">` block, supporting `@graph`, top-level arrays, `@type` arrays, same-document `@id` resolution, and documented Schema.org profiles (`Organization`, `WebSite`, `Article`, `NewsArticle`, `Product`, `Service`, `FAQPage`, `BreadcrumbList`).
-- **`JSONLD_UNRESOLVED_ID`** applies only to same-document references: a bare `#fragment`, or an absolute `@id` whose URL (minus fragment) is this page. An entity defined anywhere in the page, including nested inside another node, resolves it. A reference to an entity on another page, such as a site-wide `https://example.com/#organization` defined on the homepage, is counted as `externalRefCount` and not flagged.
+- **`JSONLD_UNRESOLVED_ID`** applies only to same-document references: a bare `#fragment`, or an absolute `@id` whose URL minus the fragment is exactly this page's URL (path and query compared as written). An entity defined anywhere in the page, including nested inside another node, resolves it. A reference to an entity on another page, such as a site-wide `https://example.com/#organization` defined on the homepage, is counted as `externalRefCount` and not flagged.
 - **Fix**: Fix invalid JSON syntax, resolve dangling same-document `@id` references, and populate required fields consistent with visible page content.
 
 ## Sitemap & Alternate Representations (`sitemap`, `alternates`, `citation-evidence`)

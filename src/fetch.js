@@ -38,14 +38,19 @@ export function isPrivateOrReservedIp(ip) {
 }
 
 /**
- * Pick the text encoding of a response: `charset` in Content-Type, then a UTF-8 BOM, then a
- * `<meta charset>` / `http-equiv` declaration near the top of the document, else UTF-8.
+ * Pick the text encoding of a response, in the order browsers use: a byte-order mark, then
+ * `charset` in Content-Type, then a `<meta charset>` / `http-equiv` declaration near the top
+ * of the document (ignoring HTML comments), else UTF-8.
  */
 export function detectCharset(buffer, contentType = '') {
+  // A BOM is authoritative: it wins even over a stale or wrong Content-Type charset.
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) return 'utf-8';
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) return 'utf-16le';
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) return 'utf-16be';
   const fromHeader = /charset\s*=\s*["']?([^"';\s]+)/i.exec(contentType)?.[1];
   if (fromHeader) return fromHeader.toLowerCase();
-  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) return 'utf-8';
-  const head = buffer.subarray(0, 2048).toString('latin1');
+  // Prescan the head with comments removed, so `<!-- <meta charset="gbk"> -->` is not a declaration.
+  const head = buffer.subarray(0, 2048).toString('latin1').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
   const fromMeta = /<meta[^>]+charset\s*=\s*["']?\s*([a-z0-9_-]+)/i.exec(head)?.[1];
   return fromMeta ? fromMeta.toLowerCase() : 'utf-8';
 }

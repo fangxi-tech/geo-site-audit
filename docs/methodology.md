@@ -59,7 +59,7 @@ Scores from 1.1.0 are not directly comparable with 1.0.0 for the affected pages:
 | --- | --- | --- |
 | `User-agent: GPT` (or `Claude`, ...) with `--bot GPTBot` | Treated as the bot's group by prefix | Ignored; the exact product token is required, and the ignored group is named in the evidence |
 | X-Robots-Tag / meta scoped to a bot whose name is a prefix of the evaluated bot | Applied | Not applied |
-| Page in GBK, GB18030, Big5, or another declared non-UTF-8 encoding | Decoded as UTF-8 (garbled titles and headings) | Decoded with the declared `charset` (header, BOM, or `<meta>`) |
+| Page in GBK, GB18030, Big5, or another declared non-UTF-8 encoding | Decoded as UTF-8 (garbled titles and headings) | Decoded with the declared encoding: byte-order mark first, then the `Content-Type` charset, then `<meta>` |
 | `@id` reference to an entity nested in another node, or defined on another page | `JSONLD_UNRESOLVED_ID` | Resolved, or counted as an external reference |
 | Sitemap listing only localhost URLs | `SITEMAP_MISSING_OR_EMPTY` | `SITEMAP_LOCALHOST_URL` |
 
