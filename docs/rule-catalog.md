@@ -22,7 +22,7 @@ Every finding emitted by `geo-site-audit` carries a stable rule ID, observed evi
 - **Fix**: Ensure public pages resolve to `HTTP 200` HTML within `<= 2` redirect hops.
 
 ### `AUDIT_FETCH_BLOCKED` / `PROBABLE_CHALLENGE_PAGE`
-- **Checks**: The audit request was refused with a bare `403` / `429` (`AUDIT_FETCH_BLOCKED`), or answered with a bot challenge or interstitial identified by the `cf-mitigated: challenge` header or challenge markup (`PROBABLE_CHALLENGE_PAGE`).
+- **Checks**: The audit request was refused with a bare `403` / `429` (`AUDIT_FETCH_BLOCKED`), or answered with a bot challenge or interstitial identified by the `cf-mitigated: challenge` header or by challenge markup on a `2xx` / `403` / `429` response (`PROBABLE_CHALLENGE_PAGE`).
 - **Severity**: `warn`. The page score becomes undetermined (`null`), because the response describes how the edge treats this audit client, not what a search crawler receives.
 - **Source**: [Cloudflare — Detect a Challenge Page response](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/)
 - **Fix**: Check WAF/CDN bot rules and server logs for the evaluated search bot and allow verified search crawlers on public paths. To audit page content, allowlist the audit user-agent or run from an allowed network.

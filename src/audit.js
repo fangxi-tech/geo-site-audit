@@ -119,14 +119,17 @@ function evaluateIndexingDirectives(xRobots, metaRobots, botToken) {
  * Decide whether a response looks like bot mitigation aimed at this audit client rather than
  * a property of the page. Such a response says nothing reliable about what a vendor search
  * crawler receives from the same edge, so it must not be scored as a confirmed blocker.
- * Signals: Cloudflare's documented `cf-mitigated: challenge` header, challenge/interstitial
- * markup, or a bare 403 / 429.
+ * Signals: Cloudflare's documented `cf-mitigated: challenge` header (any status), a 403 / 429,
+ * or challenge/interstitial markup on a 2xx response. Markup alone never reclassifies other
+ * statuses: a 404 or 5xx error page that happens to say "access denied" or "captcha" stays a
+ * confirmed delivery failure.
  */
 function detectAuditMitigation(res, parsedHtml) {
   const mitigated = getHeaderValues(res.headers, 'cf-mitigated').join(',').toLowerCase();
   if (mitigated.includes('challenge')) return 'cf-mitigated: challenge response header';
-  if (parsedHtml?.readability.probableChallenge) return 'challenge or interstitial page markup';
-  if (res.status === 403 || res.status === 429) return `HTTP ${res.status} without challenge markup`;
+  const refused = res.status === 403 || res.status === 429;
+  if ((res.ok || refused) && parsedHtml?.readability.probableChallenge) return 'challenge or interstitial page markup';
+  if (refused) return `HTTP ${res.status} without challenge markup`;
   return null;
 }
 
@@ -272,7 +275,8 @@ async function auditSinglePage({ url, selectedBot, robotsState, getRobotsState, 
   const isHtml = ctLower.includes('text/html') || ctLower.includes('application/xhtml+xml');
 
   // 3) Analyze initial HTML (also for non-2xx bodies, so challenge pages can be recognized)
-  const parsedHtml = !res.error && isHtml && res.bodyText ? analyzeHtml(res.bodyText, finalUrl) : null;
+  // An empty body is analyzed too, so a blank 200 page is reported as thin content.
+  const parsedHtml = !res.error && isHtml ? analyzeHtml(res.bodyText || '', finalUrl) : null;
   const auditMitigation = res.error ? null : detectAuditMitigation(res, parsedHtml);
 
   if (res.error) {
@@ -331,7 +335,9 @@ async function auditSinglePage({ url, selectedBot, robotsState, getRobotsState, 
 
   // If the URL redirected, the final URL must be allowed too. A cross-origin redirect
   // (apex -> www, http -> https, ...) is governed by the final origin's own /robots.txt.
-  if (res.ok && finalUrl !== url) {
+  // This runs for any obtained response: a Disallow on the final URL is a confirmed blocker
+  // even when that response is a 403/429 or a challenge.
+  if (!res.error && finalUrl !== url) {
     try {
       const finalOrigin = new URL(finalUrl).origin;
       const crossOrigin = finalOrigin !== new URL(url).origin;
@@ -662,9 +668,10 @@ export async function runAudit(inputUrl, options = {}) {
   // URL redirects across origins (example.com -> www.example.com, http -> https), sitemap
   // discovery, sampling, and alternate files must follow the final origin; otherwise every
   // sitemap URL looks out-of-scope and --sitemap-sample silently samples nothing.
+  // Any obtained response counts, including a 403/429 or challenge at the redirect target.
   let siteOrigin = origin;
   const primaryStatus = primaryPage.http?.status;
-  if (typeof primaryStatus === 'number' && primaryStatus >= 200 && primaryStatus < 300) {
+  if (typeof primaryStatus === 'number') {
     try {
       siteOrigin = new URL(primaryPage.finalUrl).origin;
     } catch {}

@@ -125,6 +125,16 @@ function startFixtureServer(mode = 'healthy') {
       res.end('refused');
       return;
     }
+    if (path === '/empty-html/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('');
+      return;
+    }
+    if (path === '/not-found-access-denied/' || path === '/error-captcha-500/') {
+      res.writeHead(path === '/not-found-access-denied/' ? 404 : 500, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><title>Access denied</title></head><body><p>Please solve the captcha to continue.</p></body></html>');
+      return;
+    }
     if (path === '/server-error-500/') {
       res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' });
       res.end('<!doctype html><html><head><title>Internal Server Error</title></head><body><p>Something broke.</p></body></html>');
@@ -298,9 +308,15 @@ test('CLI rejects invalid flags with exit code 2', async () => {
   assert.ok(io.getErr().includes('Cannot combine'));
 });
 
-function startRedirectServer(targetOrigin) {
+function startRedirectServer(targetOrigin, { ownRobots = null } = {}) {
   // Simulates example.com -> www.example.com: every path 301s to another origin.
+  // With `ownRobots`, the redirecting origin serves its own /robots.txt instead.
   const server = http.createServer((req, res) => {
+    if (ownRobots !== null && req.url === '/robots.txt') {
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(ownRobots);
+      return;
+    }
     res.writeHead(301, { location: `${targetOrigin}${req.url}` });
     res.end();
   });
@@ -450,6 +466,70 @@ test('confirmed failures stay confirmed: 5xx responses and robots blocks still s
     assert.equal(bothReport.readiness.score, 0);
     assert.equal(bothReport.readiness.lowestPage.blocker, 'ROBOTS_ALLOW');
   } finally {
+    await srv.close();
+  }
+});
+
+test('an empty 200 HTML response is reported as thin content instead of crashing the audit', async () => {
+  const srv = await startFixtureServer('healthy');
+  try {
+    const io = createMemoryIO();
+    const code = await runCli([`${srv.origin}/empty-html/`, '--allow-private', '--json'], io);
+    assert.equal(code, 0, io.getErr());
+    const report = JSON.parse(io.getOut());
+    const page = report.pages[0];
+    assert.equal(page.readability.units, 0);
+    assert.ok(page.findings.some(f => f.id === 'THIN_INITIAL_HTML' && f.severity === 'warn'));
+    assert.equal(report.readiness.score, 87.5);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('challenge-like wording on a 404 or 5xx error page stays a confirmed delivery failure', async () => {
+  const srv = await startFixtureServer('healthy');
+  try {
+    for (const path of ['/not-found-access-denied/', '/error-captcha-500/']) {
+      const io = createMemoryIO();
+      const code = await runCli([`${srv.origin}${path}`, '--allow-private', '--json', '--fail-below', '50'], io);
+      assert.equal(code, 1, path);
+      const report = JSON.parse(io.getOut());
+      assert.equal(report.readiness.score, 0, path);
+      assert.ok(report.pages[0].findings.some(f => f.id === 'HTTP_NON_2XX' && f.severity === 'fail'), path);
+      assert.ok(!report.pages[0].findings.some(f => f.id === 'PROBABLE_CHALLENGE_PAGE'), path);
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('a challenged redirect target still gets its robots.txt checked and still defines the site origin', async () => {
+  const srv = await startFixtureServer('healthy');
+  // The redirecting origin allows everything; only the serving origin disallows /docs/.
+  const apex = await startRedirectServer(srv.origin, { ownRobots: 'User-agent: *\nAllow: /\n' });
+  try {
+    // Final origin disallows the path for OAI-SearchBot: confirmed blocker despite the 403 challenge.
+    const blocked = createMemoryIO();
+    const blockedCode = await runCli([`${apex.origin}/docs/waf-challenge-403/`, '--allow-private', '--json', '--fail-below', '50'], blocked);
+    assert.equal(blockedCode, 1);
+    const blockedReport = JSON.parse(blocked.getOut());
+    assert.equal(blockedReport.readiness.score, 0);
+    assert.equal(blockedReport.readiness.lowestPage.blocker, 'ROBOTS_ALLOW');
+    assert.ok(blockedReport.pages[0].findings.some(f => f.id === 'ROBOTS_DISALLOW_AFTER_REDIRECT'));
+
+    // Final origin allows the path: undetermined, and sitemap scope still follows the redirect.
+    const challenged = createMemoryIO();
+    const challengedCode = await runCli([`${apex.origin}/waf-challenge-403/`, '--allow-private', '--sitemap-sample', '1', '--json'], challenged);
+    assert.equal(challengedCode, 0);
+    const report = JSON.parse(challenged.getOut());
+    assert.equal(report.pages[0].readiness.score, null);
+    assert.equal(report.siteOrigin, srv.origin);
+    assert.equal(report.sitemap.listedUrlCount, 2);
+    assert.equal(report.sitemap.outOfScopeCount, 0);
+    assert.equal(report.limits.sitemapSampleExecuted, 1);
+    assert.ok(!report.siteFindings.some(f => f.id === 'SITEMAP_SAMPLE_EMPTY'));
+  } finally {
+    await apex.close();
     await srv.close();
   }
 });
