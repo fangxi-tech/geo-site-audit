@@ -70,10 +70,10 @@ Readiness Index   : 100 / 100 [ready]
 
 ## 7 大检测维度
 
-1. **抓取与爬虫策略（严格遵循 RFC 9309）**：支持大小写无关的 `User-agent` 合并、按字节长度最长前缀优先、`Allow` 平局优先、`*` 通配符与 `$` 行尾锚定、百分号编码规范化（保留 `/a%2Fb` 与 `/a/b` 的区别）、UTF-8/BOM/CRLF 兼容，并将「实际 HTTP 访问结果」与「模拟爬虫策略」严格区分。
-2. **首屏 HTML 可读性**：内置零依赖 HTML 词法分析器（正确处理属性值内含 `>`、注释、HTML 实体与原始 `<script>`/`<style>`），结合 `Intl.Segmenter` 兼容中英文词元统计。仅在双信号同时满足（空 SPA 挂载节点 + 极低有效正文）时才标记 `POSSIBLE_JS_SHELL`，并单独识别人机验证挑战页与登录墙。
-3. **索引指令与页面身份**：同时解析 HTTP `X-Robots-Tag` 响应头与 `<meta name="robots">`（含分爬虫指令），区分 `noindex` 与整页摘要禁用（`nosnippet` / `max-snippet:0`；`max-snippet:-1` 表示不限、正数仅为长度上限，均不算限制，`data-nosnippet` 仅作描述性记录）；校验 HTML 与 HTTP `canonical` 冲突或跨域指向，并检查 `<html lang>`。`hreflang` 声明会采集进 JSON 报告，v1 暂不做校验。
-4. **结构化数据（Schema.org JSON-LD）**：对每个 `<script type="application/ld+json">` 独立解析（单块报错不破坏其余合法块），支持顶层数组、`@graph`、`@type` 数组、本地 `@id` 引用校验及核心实体字段档案。
+1. **抓取与爬虫策略（遵循 RFC 9309）**：按精确产品令牌选择分组（`User-agent: GPT` 不会管到 `GPTBot`），支持大小写无关的 `User-agent` 合并、按字节长度最长匹配优先、`Allow` 平局优先、`*` 通配符与 `$` 行尾锚定、百分号编码规范化（保留 `/a%2Fb` 与 `/a/b` 的区别）、UTF-8/BOM/CRLF 兼容，并将「实际 HTTP 访问结果」与「模拟爬虫策略」严格区分。
+2. **首屏 HTML 可读性**：内置零依赖 HTML 词法分析器（正确处理属性值内含 `>`、注释、HTML 实体与原始 `<script>`/`<style>`），结合 `Intl.Segmenter` 兼容中英文词元统计，并按页面声明的字符集解码（UTF-8、GBK、GB18030、Big5 等）。仅在双信号同时满足（空 SPA 挂载节点 + 极低有效正文）时才标记 `POSSIBLE_JS_SHELL`，并单独识别人机验证挑战页与登录墙。
+3. **索引指令与页面身份**：同时解析 HTTP `X-Robots-Tag` 响应头与 `<meta name="robots">`（含分爬虫指令），区分 `noindex` 与整页摘要禁用（`nosnippet` / `max-snippet:0`；`max-snippet:-1` 表示不限、正数仅为长度上限，均不算限制，`data-nosnippet` 仅作描述性记录）；校验 HTML 与 HTTP `canonical` 的冲突、跨域指向以及指向本站另一页面的情况，检查 `<html lang>`，并对 `hreflang` 做基础一致性校验（代码格式、同一语言只对应一个 URL、是否包含指回本页的条目）。
+4. **结构化数据（Schema.org JSON-LD）**：对每个 `<script type="application/ld+json">` 独立解析（单块报错不破坏其余合法块），支持顶层数组、`@graph`、`@type` 数组、同文档 `@id` 引用校验（跨页引用不报）及核心实体字段档案。
 5. **Sitemap 发现与确定性采样**：优先读取 `robots.txt` 中的 `Sitemap:` 声明并回退至 `/sitemap.xml`；支持 `<urlset>`、`<sitemapindex>`、XML 命名空间、`.gz` 限字节解压、防环检测，以及按路径前缀均衡的确定性采样（`--sitemap-sample`）。当输入 URL 跨源跳转时（如 `example.com` 跳到 `www.example.com`），Sitemap 发现与采样以跳转后的最终源为准。
 6. **可引用证据（纯描述，不计入分数）**：提取可见发布/更新日期（排除页脚纯版权年份）、带 `<th>`/`<td>` 的结构化规格表、作者署名与外部出处链接。
 7. **可选机器友好表示（纯描述，不计入分数）**：检测 `/llms.txt`、`/llms-full.txt`、`<link rel="alternate" type="text/markdown">` 与 RSS/Atom 源，主动识别返回 `200 OK` HTML 壳页的伪文本/伪订阅文件。

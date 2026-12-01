@@ -37,6 +37,35 @@ export function isPrivateOrReservedIp(ip) {
   return true;
 }
 
+/**
+ * Pick the text encoding of a response, in the order browsers use: a byte-order mark, then
+ * `charset` in Content-Type, then a `<meta charset>` / `http-equiv` declaration near the top
+ * of the document (ignoring HTML comments), else UTF-8.
+ */
+export function detectCharset(buffer, contentType = '') {
+  // A BOM is authoritative: it wins even over a stale or wrong Content-Type charset.
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) return 'utf-8';
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) return 'utf-16le';
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) return 'utf-16be';
+  const fromHeader = /charset\s*=\s*["']?([^"';\s]+)/i.exec(contentType)?.[1];
+  if (fromHeader) return fromHeader.toLowerCase();
+  // Prescan the head with comments removed, so `<!-- <meta charset="gbk"> -->` is not a declaration.
+  const head = buffer.subarray(0, 2048).toString('latin1').replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  const fromMeta = /<meta[^>]+charset\s*=\s*["']?\s*([a-z0-9_-]+)/i.exec(head)?.[1];
+  return fromMeta ? fromMeta.toLowerCase() : 'utf-8';
+}
+
+/** Decode a body with its declared encoding (GBK, GB18030, Big5, Shift_JIS, ...); unknown labels fall back to UTF-8. */
+export function decodeBody(buffer, contentType = '') {
+  const charset = detectCharset(buffer, contentType);
+  if (charset === 'utf-8' || charset === 'utf8') return { text: buffer.toString('utf8'), charset: 'utf-8' };
+  try {
+    return { text: new TextDecoder(charset).decode(buffer), charset };
+  } catch {
+    return { text: buffer.toString('utf8'), charset: 'utf-8' };
+  }
+}
+
 export async function validateDestinationUrl(rawUrl, { allowPrivate = false } = {}) {
   let parsed;
   try {
@@ -153,6 +182,7 @@ export async function fetchResource(url, options = {}) {
       const { buffer, truncated } = await readBoundedBody(res, maxBytes);
       const headers = headersToObject(res.headers);
       const contentType = res.headers.get('content-type') || '';
+      const decoded = decodeBody(buffer, contentType);
       return {
         ok: status >= 200 && status < 300,
         url: String(url),
@@ -161,8 +191,9 @@ export async function fetchResource(url, options = {}) {
         redirectChain,
         headers,
         contentType,
+        charset: decoded.charset,
         bodyBuffer: buffer,
-        bodyText: buffer.toString('utf8'),
+        bodyText: decoded.text,
         truncated,
         durationMs: Date.now() - startedAt,
         error: null,

@@ -88,7 +88,7 @@ function evaluateIndexingDirectives(xRobots, metaRobots, botToken) {
   const target = String(botToken || '*').toLowerCase();
   const applicable = [];
   for (const entry of [...xRobots.map(e => ({ ...e, source: 'X-Robots-Tag' })), ...metaRobots.map(e => ({ ...e, source: 'meta-robots' }))]) {
-    if (entry.bot === '*' || entry.bot === target || target.startsWith(entry.bot)) {
+    if (entry.bot === '*' || entry.bot === target) {
       applicable.push(entry);
     }
   }
@@ -131,6 +131,97 @@ function detectAuditMitigation(res, parsedHtml) {
   if ((res.ok || refused) && parsedHtml?.readability.probableChallenge) return 'challenge or interstitial page markup';
   if (refused) return `HTTP ${res.status} without challenge markup`;
   return null;
+}
+
+/**
+ * Path with a trailing slash ignored. Deliberate tolerance for the advisory canonical and
+ * hreflang checks only: `/guide` and `/guide/` are almost always one page under two spellings,
+ * and reporting that as "canonical points to a different page" would be noise. Checks that
+ * decide document identity (JSON-LD @id scope) compare the exact path instead.
+ */
+function normalizedPath(u) {
+  return u.pathname.replace(/\/+$/, '') || '/';
+}
+
+const HREFLANG_CODE_RE = /^(x-default|[a-z]{2,3}(-[a-z]{4})?(-([a-z]{2}|\d{3}))?)$/i;
+
+/**
+ * Basic, self-contained hreflang checks (no fetching of alternates): code syntax, one URL per
+ * code, and a self-referencing entry. Return-tag reciprocity needs the other pages and is out
+ * of scope.
+ */
+export function checkHreflang(hreflangs = [], pageUrl, canonicals = []) {
+  if (!hreflangs.length) return [];
+  const issues = [];
+  const key = url => {
+    try {
+      const u = new URL(url);
+      return `${u.origin}${normalizedPath(u)}${u.search}`;
+    } catch {
+      return String(url);
+    }
+  };
+
+  const invalid = [...new Set(hreflangs.map(h => h.hreflang).filter(code => !HREFLANG_CODE_RE.test(code)))];
+  if (invalid.length) issues.push(`invalid language code(s): ${invalid.join(', ')}`);
+
+  const byCode = new Map();
+  for (const h of hreflangs) {
+    const code = h.hreflang.toLowerCase();
+    if (!byCode.has(code)) byCode.set(code, new Set());
+    byCode.get(code).add(key(h.href));
+  }
+  const conflicting = [...byCode].filter(([, urls]) => urls.size > 1).map(([code]) => code);
+  if (conflicting.length) issues.push(`code(s) mapped to more than one URL: ${conflicting.join(', ')}`);
+
+  const selfKeys = new Set([pageUrl, ...canonicals].filter(Boolean).map(key));
+  if (!hreflangs.some(h => selfKeys.has(key(h.href)))) {
+    issues.push('no entry points back to this page (missing self-reference)');
+  }
+  return issues;
+}
+
+/**
+ * Site-level sitemap findings. Leaked localhost URLs are reported first: a sitemap generated
+ * with a development base URL lists nothing but localhost, which would otherwise be reported
+ * only as "empty".
+ */
+export function buildSitemapFindings({ sitemap, siteOrigin, sitemapSample = 0, sampledCount = 0 }) {
+  const findings = [];
+  const sitemapUrl = `${siteOrigin}/sitemap.xml`;
+  if (sitemap.localhostUrls.length > 0) {
+    findings.push(makeFinding(
+      'SITEMAP_LOCALHOST_URL', 'sitemap', 'fail', sitemapUrl,
+      'Sitemap contains local development URLs',
+      `${sitemap.localhostUrls.length} localhost URL(s), e.g. ${sitemap.localhostUrls.slice(0, 3).join(', ')}; ${sitemap.urls.length} valid same-origin URL(s) listed`,
+      'Ensure production sitemap.xml only emits canonical public HTTPS URLs.'
+    ));
+  } else if (sitemap.urls.length === 0) {
+    findings.push(makeFinding(
+      'SITEMAP_MISSING_OR_EMPTY', 'sitemap', 'warn', sitemapUrl,
+      'No valid XML sitemap URLs discovered (advisory)',
+      `Discovered ${sitemap.discoveredCount} candidate(s), read ${sitemap.readCount}, listed 0 valid same-origin URLs for ${siteOrigin}${sitemap.outOfScopeCount ? ` (${sitemap.outOfScopeCount} entr${sitemap.outOfScopeCount === 1 ? 'y' : 'ies'} on a different scheme or host skipped)` : ''}`,
+      'Publish a valid /sitemap.xml and declare it via Sitemap: in /robots.txt to accelerate URL discovery.'
+    ));
+  } else {
+    findings.push(makeFinding(
+      'SITEMAP_DISCOVERED', 'sitemap', 'pass', sitemapUrl,
+      `Discovered ${sitemap.urls.length} same-origin URL(s) across ${sitemap.readCount} sitemap document(s)`,
+      `Sampled additional pages: ${sampledCount} (requested --sitemap-sample ${sitemapSample})${sitemap.truncatedBranches ? `; truncated branches: ${sitemap.truncatedBranches}` : ''}`,
+      'No action required.'
+    ));
+  }
+
+  // Never let a requested multi-page gate silently degrade to a single-page audit.
+  if (sitemapSample > 0 && sampledCount === 0) {
+    findings.push(makeFinding(
+      'SITEMAP_SAMPLE_EMPTY', 'sitemap', 'warn', sitemapUrl,
+      `Requested ${sitemapSample} sampled page(s) but none could be sampled; the readiness score covers the primary URL only`,
+      `Sitemap lists ${sitemap.urls.length} same-origin URL(s) for ${siteOrigin} (the audited URL itself is never re-sampled); ${sitemap.outOfScopeCount} on a different scheme or host; ${sitemap.localhostUrls.length} localhost`,
+      'List canonical URLs that share the scheme and host of the final page URL in the sitemap, or lower --sitemap-sample.'
+    ));
+  }
+  return findings;
 }
 
 function buildBotMatrix(parsedRobots, url) {
@@ -448,6 +539,15 @@ async function auditSinglePage({ url, selectedBot, robotsState, getRobotsState, 
           `${finalUrl} -> canonical ${allCanonicals[0]}`,
           'Confirm this cross-domain canonical is intentional; otherwise point canonical to this page’s own origin.'
         ));
+      } else if (normalizedPath(canUrl) !== normalizedPath(finUrl)) {
+        // A different query string alone is the normal use of canonical (tracking parameters);
+        // a different path means this URL asks to be indexed as another page.
+        findings.push(makeFinding(
+          'CANONICAL_POINTS_ELSEWHERE', 'indexing', 'warn', finalUrl,
+          'Canonical points to a different page on this site',
+          `${finalUrl} -> canonical ${allCanonicals[0]}`,
+          'If this page should be indexed and cited in its own right, point its canonical at itself; otherwise audit the canonical target instead.'
+        ));
       }
     } catch {}
   } else {
@@ -465,6 +565,16 @@ async function auditSinglePage({ url, selectedBot, robotsState, getRobotsState, 
       'Missing lang attribute on <html> element',
       '<html> tag has no lang attribute',
       'Declare primary page language (e.g. <html lang="en"> or <html lang="zh-CN">).'
+    ));
+  }
+
+  const hreflangIssues = checkHreflang(parsedHtml.hreflangs, finalUrl, allCanonicals);
+  if (hreflangIssues.length > 0) {
+    findings.push(makeFinding(
+      'HREFLANG_INCONSISTENT', 'indexing', 'warn', finalUrl,
+      `hreflang annotations have ${hreflangIssues.length} issue(s)`,
+      hreflangIssues.join('; '),
+      'Use valid language(-region) codes, one URL per code, and include an entry that points back to this page.'
     ));
   }
 
@@ -513,7 +623,7 @@ async function auditSinglePage({ url, selectedBot, robotsState, getRobotsState, 
   }
 
   // 6) Structured data (JSON-LD)
-  const jsonld = analyzeJsonLd(parsedHtml.jsonLdBlocks);
+  const jsonld = analyzeJsonLd(parsedHtml.jsonLdBlocks, finalUrl);
   if (jsonld.blockCount === 0) {
     findings.push(makeFinding(
       'JSONLD_ABSENT', 'structured-data', 'warn', finalUrl,
@@ -632,7 +742,10 @@ export async function runAudit(inputUrl, options = {}) {
     throw new Error(`Unsupported URL protocol: ${normalizedTarget.protocol}`);
   }
   const origin = normalizedTarget.origin;
-  const selectedBot = options.bot || 'OAI-SearchBot';
+  // Resolve --bot against the bundled catalog case-insensitively, so `gptbot` and `GPTBot` agree.
+  const requestedBot = String(options.bot || 'OAI-SearchBot').trim();
+  const catalogBot = botsCatalog.bots.find(b => b.token.toLowerCase() === requestedBot.toLowerCase()) || null;
+  const selectedBot = catalogBot ? catalogBot.token : requestedBot;
   const timeoutMs = options.timeoutMs ?? 10_000;
   const sitemapSample = Math.max(0, Number(options.sitemapSample ?? 0));
   const allowPrivate = Boolean(options.allowPrivate);
@@ -721,37 +834,22 @@ export async function runAudit(inputUrl, options = {}) {
     declaredFeeds.push({ ...feed, ...(await auditAlternateFile(feed.href, 'feed', fetcher)) });
   }
 
-  const siteFindings = [];
-  if (sitemap.urls.length === 0) {
-    siteFindings.push(makeFinding(
-      'SITEMAP_MISSING_OR_EMPTY', 'sitemap', 'warn', `${siteOrigin}/sitemap.xml`,
-      'No valid XML sitemap URLs discovered (advisory)',
-      `Discovered ${sitemap.discoveredCount} candidate(s), read ${sitemap.readCount}, listed 0 valid same-origin URLs for ${siteOrigin}${sitemap.outOfScopeCount ? ` (${sitemap.outOfScopeCount} entr${sitemap.outOfScopeCount === 1 ? 'y' : 'ies'} on a different scheme or host skipped)` : ''}`,
-      'Publish a valid /sitemap.xml and declare it via Sitemap: in /robots.txt to accelerate URL discovery.'
-    ));
-  } else if (sitemap.localhostUrls.length > 0) {
-    siteFindings.push(makeFinding(
-      'SITEMAP_LOCALHOST_URL', 'sitemap', 'fail', `${siteOrigin}/sitemap.xml`,
-      'Sitemap contains local development URLs',
-      sitemap.localhostUrls.slice(0, 3).join(', '),
-      'Ensure production sitemap.xml only emits canonical public HTTPS URLs.'
-    ));
-  } else {
-    siteFindings.push(makeFinding(
-      'SITEMAP_DISCOVERED', 'sitemap', 'pass', `${siteOrigin}/sitemap.xml`,
-      `Discovered ${sitemap.urls.length} same-origin URL(s) across ${sitemap.readCount} sitemap document(s)`,
-      `Sampled additional pages: ${sampledPages.length} (requested --sitemap-sample ${sitemapSample})${sitemap.truncatedBranches ? `; truncated branches: ${sitemap.truncatedBranches}` : ''}`,
-      'No action required.'
-    ));
-  }
+  const siteFindings = buildSitemapFindings({ sitemap, siteOrigin, sitemapSample, sampledCount: sampledPages.length });
 
-  // Never let a requested multi-page gate silently degrade to a single-page audit.
-  if (sitemapSample > 0 && sampledPages.length === 0) {
+  // A typo in --bot would otherwise grade against a token no crawler uses and quietly pass.
+  if (!catalogBot) {
     siteFindings.push(makeFinding(
-      'SITEMAP_SAMPLE_EMPTY', 'sitemap', 'warn', `${siteOrigin}/sitemap.xml`,
-      `Requested ${sitemapSample} sampled page(s) but none could be sampled; the readiness score covers the primary URL only`,
-      `Sitemap lists ${sitemap.urls.length} same-origin URL(s) for ${siteOrigin} (the audited URL itself is never re-sampled); ${sitemap.outOfScopeCount} on a different scheme or host; ${sitemap.localhostUrls.length} localhost`,
-      'List canonical URLs that share the scheme and host of the final page URL in the sitemap, or lower --sitemap-sample.'
+      'EVALUATED_BOT_UNKNOWN', 'access', 'warn', robotsUrl,
+      `"${selectedBot}" is not in the bundled crawler catalog`,
+      `robots.txt and indexing directives were evaluated for the token exactly as given. Known tokens: ${botsCatalog.bots.map(b => b.token).join(', ')}`,
+      'Check the spelling of --bot, or ignore this if you are deliberately grading a crawler that is not in the catalog.'
+    ));
+  } else if (catalogBot.purpose !== 'search') {
+    siteFindings.push(makeFinding(
+      'EVALUATED_BOT_NOT_SEARCH', 'access', 'warn', robotsUrl,
+      `${selectedBot} is cataloged as "${catalogBot.purpose}", not as a search crawler`,
+      `The readiness score reflects access for ${selectedBot}. Blocking a training or product-control token is a legitimate choice and does not affect search visibility.`,
+      'Grade search readiness against a search crawler such as OAI-SearchBot, PerplexityBot, Claude-SearchBot, Googlebot, or Bingbot.'
     ));
   }
 
@@ -777,6 +875,9 @@ export async function runAudit(inputUrl, options = {}) {
     origin,
     siteOrigin,
     evaluatedBot: selectedBot,
+    evaluatedBotInfo: catalogBot
+      ? { known: true, vendor: catalogBot.vendor, purpose: catalogBot.purpose }
+      : { known: false, vendor: null, purpose: null },
     limits: {
       timeoutMs,
       sitemapSampleRequested: sitemapSample,

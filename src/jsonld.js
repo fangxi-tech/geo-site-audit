@@ -61,6 +61,31 @@ function findLocalIdRefs(val, refs) {
   }
 }
 
+/**
+ * Collect every @id that is *defined* in the document: an object carrying @id plus at least
+ * one other property, at any nesting depth. `{ "@id": "..." }` alone is only a reference.
+ */
+function collectDefinedIds(val, ids) {
+  if (!val || typeof val !== 'object') return;
+  if (Array.isArray(val)) {
+    for (const item of val) collectDefinedIds(item, ids);
+    return;
+  }
+  const keys = Object.keys(val).filter(k => k !== '@context');
+  if (typeof val['@id'] === 'string' && val['@id'].trim() && keys.length > 1) {
+    ids.add(val['@id'].trim());
+  }
+  for (const [k, v] of Object.entries(val)) {
+    if (k === '@id' || k === '@context') continue;
+    collectDefinedIds(v, ids);
+  }
+}
+
+/** Document identity of a URL: everything but the fragment. Path and query are kept exactly. */
+function stripHash(url) {
+  return String(url).split('#')[0];
+}
+
 function hasValue(node, field) {
   const v = node[field];
   if (v === undefined || v === null) return false;
@@ -70,7 +95,7 @@ function hasValue(node, field) {
   return true;
 }
 
-export function analyzeJsonLd(rawBlocks = []) {
+export function analyzeJsonLd(rawBlocks = [], pageUrl = '') {
   const blocks = [];
   const allNodes = [];
   const definedIds = new Set();
@@ -96,11 +121,10 @@ export function analyzeJsonLd(rawBlocks = []) {
     let blockSupported = false;
     let blockUnassessed = false;
 
+    collectDefinedIds(parsed, definedIds);
+
     for (const entry of extracted) {
       const { node, context } = entry;
-      if (typeof node['@id'] === 'string' && node['@id'].trim()) {
-        definedIds.add(node['@id'].trim());
-      }
       findLocalIdRefs(node, referencedIds);
       const types = normalizeTypes(node['@type']);
       for (const t of types) typesFound.add(t);
@@ -115,19 +139,32 @@ export function analyzeJsonLd(rawBlocks = []) {
 
     blocks.push({
       index: i,
-      status: blockSupported ? 'valid' : blockUnassessed ? 'unassessed' : 'valid',
+      // A block with no object nodes at all (`[]`, a bare string or number) has nothing to assess.
+      status: blockSupported ? 'valid' : 'unassessed',
       nodeCount: extracted.length,
     });
   }
 
-  // Detect local fragment/same-document @id references that are not defined in any block
-  const unresolvedRefs = [];
-  for (const ref of referencedIds) {
-    if (definedIds.has(ref)) continue;
-    // Flag fragment references (#...) as unresolved when not defined on page
-    if (ref.includes('#')) {
-      unresolvedRefs.push(ref);
+  // Only same-document references can dangle: a bare `#fragment`, or an absolute @id whose URL
+  // (minus fragment) is this page. An @id pointing at another document, such as a site-wide
+  // `https://example.com/#organization` defined on the homepage, is a legitimate cross-page link.
+  const resolveId = id => {
+    try {
+      return new URL(id, pageUrl || undefined).href;
+    } catch {
+      return id;
     }
+  };
+  const definedResolved = new Set([...definedIds].map(resolveId));
+  const pageKey = pageUrl ? stripHash(resolveId(pageUrl)) : null;
+  const unresolvedRefs = [];
+  let externalRefCount = 0;
+  for (const ref of referencedIds) {
+    const resolved = resolveId(ref);
+    if (definedIds.has(ref) || definedResolved.has(resolved)) continue;
+    const sameDocument = ref.startsWith('#') || (pageKey !== null && stripHash(resolved) === pageKey);
+    if (sameDocument) unresolvedRefs.push(ref);
+    else externalRefCount += 1;
   }
 
   const profileChecks = [];
@@ -158,6 +195,7 @@ export function analyzeJsonLd(rawBlocks = []) {
     types: [...typesFound].sort(),
     definedIds: [...definedIds],
     unresolvedRefs,
+    externalRefCount,
     profileChecks,
   };
 }

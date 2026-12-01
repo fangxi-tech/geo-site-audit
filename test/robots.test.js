@@ -100,3 +100,43 @@ test('interpretRobotsFetch distinguishes 404, 403, 429, 503, and HTML fallback',
     'invalid-html-fallback',
   );
 });
+
+test('groups match the exact product token; prefix look-alikes are ignored but reported', () => {
+  const parsed = parseRobotsTxt([
+    'User-agent: GPT',
+    'Disallow: /',
+    '',
+    'User-agent: Claude',
+    'Disallow: /',
+    '',
+    'User-agent: Googlebot/2.1',
+    'Disallow: /private/',
+    '',
+    'User-agent: Googlebot',
+    'Disallow: /drafts/',
+    '',
+    'User-agent: *',
+    'Allow: /',
+  ].join('\n'));
+
+  const gptbot = evaluateRobots(parsed, 'GPTBot', '/page');
+  assert.equal(gptbot.allowed, true);
+  assert.equal(gptbot.matchedGroup, '*');
+  assert.deepEqual(gptbot.ignoredSimilarGroups, ['gpt']);
+  assert.ok(gptbot.reason.includes('similar group "gpt" ignored'));
+
+  const claudeSearch = evaluateRobots(parsed, 'Claude-SearchBot', '/page');
+  assert.equal(claudeSearch.allowed, true);
+  assert.deepEqual(claudeSearch.ignoredSimilarGroups, ['claude']);
+
+  // A version suffix is not part of the product token, and both Googlebot groups are merged.
+  assert.equal(evaluateRobots(parsed, 'Googlebot', '/private/x').allowed, false);
+  assert.equal(evaluateRobots(parsed, 'googlebot', '/drafts/x').allowed, false);
+  assert.equal(evaluateRobots(parsed, 'Googlebot', '/public/x').allowed, true);
+  assert.deepEqual(evaluateRobots(parsed, 'Googlebot', '/public/x').ignoredSimilarGroups, []);
+
+  // The exact group still wins over `*` when it exists.
+  const exact = evaluateRobots(parseRobotsTxt('User-agent: GPTBot\nDisallow: /\n\nUser-agent: *\nAllow: /\n'), 'gptbot', '/page');
+  assert.equal(exact.allowed, false);
+  assert.equal(exact.matchedGroup, 'gptbot');
+});
