@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fangxi-tech/geo-site-audit/schemas/report-v1.schema.json",
+  "title": "geo-site-audit report v1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "tool",
+    "auditedAt",
+    "targetUrl",
+    "origin",
+    "evaluatedBot",
+    "limits",
+    "robotsTxt",
+    "sitemap",
+    "alternates",
+    "readiness",
+    "siteFindings",
+    "pages",
+    "caveats"
+  ],
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0.0" },
+    "tool": {
+      "type": "object",
+      "required": ["name", "version", "userAgent"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "userAgent": { "type": "string" }
+      }
+    },
+    "auditedAt": { "type": "string", "format": "date-time" },
+    "targetUrl": { "type": "string", "format": "uri" },
+    "origin": { "type": "string", "format": "uri" },
+    "evaluatedBot": { "type": "string" },
+    "readiness": {
+      "type": "object",
+      "required": ["score", "status", "evaluatedPages"],
+      "properties": {
+        "score": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "status": { "type": "string", "enum": ["ready", "needs-attention", "blocked", "undetermined"] },
+        "evaluatedPages": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "pages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["url", "finalUrl", "findings", "readiness"]
+      }
+    }
+  }
+}

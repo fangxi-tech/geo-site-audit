@@ -1,0 +1,54 @@
+name: 'GEO Site Audit'
+description: 'Audit initial-HTML readability, RFC 9309 AI crawler rules, indexing directives, JSON-LD, and sitemaps in CI.'
+author: 'FANGXI (深圳市方曦智能科技有限公司)'
+inputs:
+  url:
+    description: 'Target URL to audit'
+    required: true
+  bot:
+    description: 'Search bot token to grade against'
+    required: false
+    default: 'OAI-SearchBot'
+  sitemap-sample:
+    description: 'Number of extra same-origin URLs to sample from sitemap (0-25)'
+    required: false
+    default: '0'
+  fail-below:
+    description: 'Minimum readiness score (0-100); leave empty to never fail on score'
+    required: false
+    default: ''
+  format:
+    description: 'Output format: text, md, or json'
+    required: false
+    default: 'md'
+  output:
+    description: 'Optional path to write the report file'
+    required: false
+    default: ''
+runs:
+  using: 'composite'
+  steps:
+    - name: Run geo-site-audit
+      shell: bash
+      env:
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_BOT: ${{ inputs.bot }}
+        INPUT_SITEMAP_SAMPLE: ${{ inputs.sitemap-sample }}
+        INPUT_FAIL_BELOW: ${{ inputs.fail-below }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        ARGS=("$INPUT_URL" "--bot" "$INPUT_BOT" "--sitemap-sample" "$INPUT_SITEMAP_SAMPLE")
+        if [ "$INPUT_FORMAT" = "json" ]; then
+          ARGS+=("--json")
+        elif [ "$INPUT_FORMAT" = "md" ]; then
+          ARGS+=("--md")
+        fi
+        if [ -n "$INPUT_FAIL_BELOW" ]; then
+          ARGS+=("--fail-below" "$INPUT_FAIL_BELOW")
+        fi
+        if [ -n "$INPUT_OUTPUT" ]; then
+          ARGS+=("--output" "$INPUT_OUTPUT")
+        fi
+        node "$GITHUB_ACTION_PATH/bin/geo-site-audit.js" "${ARGS[@]}"

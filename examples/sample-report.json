@@ -1,0 +1,577 @@
+{
+  "schemaVersion": "1.0.0",
+  "tool": {
+    "name": "geo-site-audit",
+    "version": "1.0.0",
+    "userAgent": "geo-site-audit/1.0.0 (+https://fangxi.tech/)"
+  },
+  "auditedAt": "2026-12-01T10:57:48.596Z",
+  "targetUrl": "https://fangxi.tech/news/guides/shenzhen-geo-selection/",
+  "origin": "https://fangxi.tech",
+  "evaluatedBot": "OAI-SearchBot",
+  "limits": {
+    "timeoutMs": 10000,
+    "sitemapSampleRequested": 0,
+    "sitemapSampleExecuted": 0,
+    "sameOriginOnly": true
+  },
+  "robotsTxt": {
+    "url": "https://fangxi.tech/robots.txt",
+    "fetchState": "ok",
+    "status": 200,
+    "truncated": false,
+    "sitemapsDeclared": [
+      {
+        "url": "https://fangxi.tech/sitemap.xml",
+        "line": 46
+      }
+    ],
+    "parseWarnings": []
+  },
+  "sitemap": {
+    "discoveredCount": 1,
+    "readCount": 1,
+    "listedUrlCount": 28,
+    "sampledUrlCount": 0,
+    "localhostUrlCount": 0,
+    "invalidUrlCount": 0,
+    "outOfScopeCount": 0,
+    "cyclesDetected": 0,
+    "truncatedBranches": 0,
+    "documents": [
+      {
+        "url": "https://fangxi.tech/sitemap.xml",
+        "source": "robots.txt",
+        "status": 200,
+        "kind": "urlset",
+        "urlCount": 28,
+        "childCount": 0
+      }
+    ]
+  },
+  "alternates": {
+    "llmsTxt": {
+      "url": "https://fangxi.tech/llms.txt",
+      "state": "present",
+      "status": 200,
+      "contentType": "text/plain; charset=utf-8",
+      "bytes": 7897,
+      "markdownLinkCount": 39
+    },
+    "llmsFullTxt": {
+      "url": "https://fangxi.tech/llms-full.txt",
+      "state": "present",
+      "status": 200,
+      "contentType": "text/plain; charset=utf-8",
+      "bytes": 26534,
+      "markdownLinkCount": 3
+    },
+    "markdownAlternates": [
+      {
+        "href": "https://fangxi.tech/news/guides/shenzhen-geo-selection/guide.md",
+        "title": "深圳企业 GEO 服务商选型与验收指南 — 方曦日报 · 方曦 FANGXI (Markdown)",
+        "url": "https://fangxi.tech/news/guides/shenzhen-geo-selection/guide.md",
+        "state": "present",
+        "status": 200,
+        "contentType": "text/markdown; charset=utf-8",
+        "bytes": 9436,
+        "markdownLinkCount": 0
+      }
+    ],
+    "feedAlternates": [
+      {
+        "href": "https://fangxi.tech/news/feed.xml",
+        "type": "application/rss+xml",
+        "title": "方曦日报（GEO × 市场洞察）",
+        "url": "https://fangxi.tech/news/feed.xml",
+        "state": "present",
+        "status": 200,
+        "contentType": "application/xml",
+        "bytes": 12922
+      }
+    ]
+  },
+  "readiness": {
+    "score": 100,
+    "status": "ready",
+    "lowestPage": {
+      "url": "https://fangxi.tech/news/guides/shenzhen-geo-selection/",
+      "score": 100
+    },
+    "averageScore": 100,
+    "evaluatedPages": 1
+  },
+  "siteFindings": [
+    {
+      "id": "SITEMAP_DISCOVERED",
+      "category": "sitemap",
+      "severity": "pass",
+      "url": "https://fangxi.tech/sitemap.xml",
+      "summary": "Discovered 28 same-origin URL(s) across 1 sitemap document(s)",
+      "evidence": "Sampled additional pages: 0 (requested --sitemap-sample 0)",
+      "remediation": "No action required.",
+      "docsAnchor": "docs/rule-catalog.md#sitemap_discovered"
+    }
+  ],
+  "pages": [
+    {
+      "url": "https://fangxi.tech/news/guides/shenzhen-geo-selection/",
+      "finalUrl": "https://fangxi.tech/news/guides/shenzhen-geo-selection/",
+      "http": {
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "bytes": 34402,
+        "truncated": false,
+        "durationMs": 739,
+        "redirectChain": []
+      },
+      "robots": {
+        "selectedBot": "OAI-SearchBot",
+        "decision": {
+          "allowed": true,
+          "decision": "allow",
+          "matchedGroup": "oai-searchbot",
+          "matchedRule": {
+            "directive": "Allow",
+            "pattern": "/",
+            "normalizedPattern": "/",
+            "octets": 1,
+            "line": 5
+          },
+          "target": "/news/guides/shenzhen-geo-selection/",
+          "reason": "User-agent: oai-searchbot -> Allow: / (line 5)"
+        },
+        "matrix": [
+          {
+            "token": "OAI-SearchBot",
+            "vendor": "OpenAI",
+            "purpose": "search",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "oai-searchbot",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 5
+            },
+            "reason": "User-agent: oai-searchbot -> Allow: / (line 5)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "ChatGPT-User",
+            "vendor": "OpenAI",
+            "purpose": "user-retrieval",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "chatgpt-user",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 8
+            },
+            "reason": "User-agent: chatgpt-user -> Allow: / (line 8)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "GPTBot",
+            "vendor": "OpenAI",
+            "purpose": "training",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "gptbot",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 11
+            },
+            "reason": "User-agent: gptbot -> Allow: / (line 11)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "PerplexityBot",
+            "vendor": "Perplexity",
+            "purpose": "search",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "perplexitybot",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 14
+            },
+            "reason": "User-agent: perplexitybot -> Allow: / (line 14)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "Perplexity-User",
+            "vendor": "Perplexity",
+            "purpose": "user-retrieval",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "*",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 44
+            },
+            "reason": "User-agent: * -> Allow: / (line 44)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "Claude-SearchBot",
+            "vendor": "Anthropic",
+            "purpose": "search",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "claude-searchbot",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 17
+            },
+            "reason": "User-agent: claude-searchbot -> Allow: / (line 17)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "Claude-User",
+            "vendor": "Anthropic",
+            "purpose": "user-retrieval",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "claude-user",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 20
+            },
+            "reason": "User-agent: claude-user -> Allow: / (line 20)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "ClaudeBot",
+            "vendor": "Anthropic",
+            "purpose": "training",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "claudebot",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 23
+            },
+            "reason": "User-agent: claudebot -> Allow: / (line 23)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "Googlebot",
+            "vendor": "Google",
+            "purpose": "search",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "googlebot",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 26
+            },
+            "reason": "User-agent: googlebot -> Allow: / (line 26)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "Google-Extended",
+            "vendor": "Google",
+            "purpose": "product-control",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "google-extended",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 29
+            },
+            "reason": "User-agent: google-extended -> Allow: / (line 29)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "Bingbot",
+            "vendor": "Microsoft",
+            "purpose": "search",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "*",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 44
+            },
+            "reason": "User-agent: * -> Allow: / (line 44)",
+            "aiSurfaceNote": null
+          },
+          {
+            "token": "Baiduspider",
+            "vendor": "Baidu",
+            "purpose": "search",
+            "verified": true,
+            "decision": "allow",
+            "matchedGroup": "baiduspider",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 32
+            },
+            "reason": "User-agent: baiduspider -> Allow: / (line 32)",
+            "aiSurfaceNote": "unverified-ai-answer-mapping"
+          },
+          {
+            "token": "Bytespider",
+            "vendor": "ByteDance",
+            "purpose": "product-control",
+            "verified": false,
+            "decision": "allow",
+            "matchedGroup": "bytespider",
+            "matchedRule": {
+              "directive": "Allow",
+              "pattern": "/",
+              "normalizedPattern": "/",
+              "octets": 1,
+              "line": 35
+            },
+            "reason": "User-agent: bytespider -> Allow: / (line 35)",
+            "aiSurfaceNote": "unverified-ai-answer-mapping"
+          }
+        ]
+      },
+      "indexing": {
+        "lang": "zh-CN",
+        "title": "深圳企业 GEO 服务商选型与验收指南 — 方曦日报 · 方曦 FANGXI",
+        "metaDescription": "面向深圳及大湾区消费品牌、硬件制造、B2B 企业服务与跨境出海团队：如何分辨真 GEO 工程团队与外包发稿代运营，建立可复测、可交接、守合规的验收标准。",
+        "canonicals": [
+          "https://fangxi.tech/news/guides/shenzhen-geo-selection/"
+        ],
+        "hreflangs": [],
+        "xRobots": [],
+        "metaRobots": [],
+        "noindexHits": [],
+        "snippetRestrictions": [],
+        "dataNosnippetCount": 0
+      },
+      "readability": {
+        "container": "main-or-article",
+        "chars": 3632,
+        "units": 1912,
+        "bodyChars": 3637,
+        "bodyUnits": 1915,
+        "paragraphs": 13,
+        "listItems": 27,
+        "tableCount": 1,
+        "labeledTableCount": 1,
+        "noscriptExcerpt": "",
+        "spaRoots": [],
+        "possibleJsShell": false,
+        "probableChallenge": false,
+        "probableLoginWall": false,
+        "excerpt": "门面指南 · 选型与验收 方曦日报深度方法手册 深圳企业 GEO 服务商选型与验收指南 面向深圳及大湾区消费品牌、硬件制造、B2B 企业服务与跨境出海团队：如何分辨真 GEO 工程团队与外包发稿代运营，建立可复测、可交接、守合规的验收标准。 署名： 深圳市方曦智能科技有限公司 更新： 2026-12-01 体裁：专题指南 适用行业： 出海 消费品牌 制造业 B2B 企业服务 本页目录 核心结论速览 结构化排查表 01 深圳企业做 GEO"
+      },
+      "structuredData": {
+        "blockCount": 1,
+        "validBlockCount": 1,
+        "invalidBlocks": [],
+        "unassessedBlocks": [],
+        "types": [
+          "Article",
+          "BreadcrumbList",
+          "FAQPage"
+        ],
+        "definedIds": [],
+        "unresolvedRefs": [],
+        "profileChecks": [
+          {
+            "blockIndex": 0,
+            "type": "BreadcrumbList",
+            "missingRequired": [],
+            "missingRecommended": []
+          },
+          {
+            "blockIndex": 0,
+            "type": "Article",
+            "missingRequired": [],
+            "missingRecommended": []
+          },
+          {
+            "blockIndex": 0,
+            "type": "FAQPage",
+            "missingRequired": [],
+            "missingRecommended": []
+          }
+        ]
+      },
+      "evidence": {
+        "visibleDates": [
+          {
+            "datetime": "2026-12-01T10:00:00+08:00",
+            "text": "2026-12-01"
+          }
+        ],
+        "articleMetaDates": [
+          {
+            "source": "article:published_time",
+            "value": "2026-12-01T10:00:00+08:00"
+          },
+          {
+            "source": "article:modified_time",
+            "value": "2026-12-01T10:00:00+08:00"
+          }
+        ],
+        "metaAuthor": "",
+        "labeledTables": [
+          {
+            "caption": "GEO 服务商评估对照表：真工程化 GEO 团队 vs 传统外包发稿代运营",
+            "headers": [
+              "评估维度",
+              "工程化白帽 GEO 团队（推荐）",
+              "外包发稿 / 刷量代运营（高风险）"
+            ],
+            "rowCount": 6,
+            "cellCount": 18
+          }
+        ],
+        "externalLinkCount": 0,
+        "sampleExternalLinks": []
+      },
+      "alternatesDeclared": {
+        "markdown": [
+          {
+            "href": "https://fangxi.tech/news/guides/shenzhen-geo-selection/guide.md",
+            "title": "深圳企业 GEO 服务商选型与验收指南 — 方曦日报 · 方曦 FANGXI (Markdown)"
+          }
+        ],
+        "feeds": [
+          {
+            "href": "https://fangxi.tech/news/feed.xml",
+            "type": "application/rss+xml",
+            "title": "方曦日报（GEO × 市场洞察）"
+          }
+        ]
+      },
+      "findings": [
+        {
+          "id": "ROBOTS_ALLOW",
+          "category": "access",
+          "severity": "pass",
+          "url": "https://fangxi.tech/news/guides/shenzhen-geo-selection/",
+          "summary": "Robots policy allows OAI-SearchBot",
+          "evidence": "User-agent: oai-searchbot -> Allow: / (line 5)",
+          "remediation": "No change required for search crawling access.",
+          "docsAnchor": "docs/rule-catalog.md#robots_allow"
+        },
+        {
+          "id": "HTTP_DELIVERY",
+          "category": "access",
+          "severity": "pass",
+          "url": "https://fangxi.tech/news/guides/shenzhen-geo-selection/",
+          "summary": "Observed audit HTTP fetch succeeded (200 HTML)",
+          "evidence": "200 text/html; charset=utf-8 (34402 bytes, 739 ms, 0 redirects). Note: establishes access for this audit user-agent only.",
+          "remediation": "No action required.",
+          "docsAnchor": "docs/rule-catalog.md#http_delivery"
+        },
+        {
+          "id": "INDEXING_ALLOW",
+          "category": "indexing",
+          "severity": "pass",
+          "url": "https://fangxi.tech/news/guides/shenzhen-geo-selection/",
+          "summary": "No blocking noindex or nosnippet directive detected",
+          "evidence": "X-Robots-Tag: none; meta robots: none",
+          "remediation": "No action required.",
+          "docsAnchor": "docs/rule-catalog.md#indexing_allow"
+        },
+        {
+          "id": "MAIN_CONTENT",
+          "category": "readability",
+          "severity": "pass",
+          "url": "https://fangxi.tech/news/guides/shenzhen-geo-selection/",
+          "summary": "Substantive main content extracted from initial HTML",
+          "evidence": "Container: main-or-article, 1912 word-units (3632 chars), H1: \"深圳企业 GEO 服务商选型与验收指南\", paragraphs: 13, tables: 1",
+          "remediation": "No action required.",
+          "docsAnchor": "docs/rule-catalog.md#main_content"
+        },
+        {
+          "id": "JSONLD_VALID",
+          "category": "structured-data",
+          "severity": "pass",
+          "url": "https://fangxi.tech/news/guides/shenzhen-geo-selection/",
+          "summary": "Parsed 1 valid Schema.org JSON-LD block(s)",
+          "evidence": "Types: Article, BreadcrumbList, FAQPage",
+          "remediation": "No action required.",
+          "docsAnchor": "docs/rule-catalog.md#jsonld_valid"
+        },
+        {
+          "id": "CITATION_EVIDENCE_SUMMARY",
+          "category": "citation-evidence",
+          "severity": "pass",
+          "url": "https://fangxi.tech/news/guides/shenzhen-geo-selection/",
+          "summary": "Observable citation evidence extracted from initial HTML (descriptive)",
+          "evidence": "date=2026-12-01T10:00:00+08:00 | labeledTables=1 (headers: 评估维度 / 工程化白帽 GEO 团队（推荐） / 外包发稿 / 刷量代运营（高风险）)",
+          "remediation": "Citation evidence is descriptive and excluded from the technical readiness score.",
+          "docsAnchor": "docs/rule-catalog.md#citation_evidence_summary"
+        }
+      ],
+      "readiness": {
+        "score": 100,
+        "status": "ready",
+        "blocker": null,
+        "breakdown": [
+          {
+            "id": "HTTP_DELIVERY",
+            "status": "pass",
+            "points": 25
+          },
+          {
+            "id": "ROBOTS_ALLOW",
+            "status": "pass",
+            "points": 25
+          },
+          {
+            "id": "INDEXING_ALLOW",
+            "status": "pass",
+            "points": 25
+          },
+          {
+            "id": "MAIN_CONTENT",
+            "status": "pass",
+            "points": 25
+          }
+        ]
+      }
+    }
+  ],
+  "caveats": [
+    "Initial-HTML readiness grades observable HTTP delivery, robots policy, indexing directives, and initial-HTML text extraction for the evaluated search bot.",
+    "Technical readiness does not guarantee citations or rankings in any AI answer engine.",
+    "Observed HTTP status applies only to the configured audit user-agent; third-party bots may encounter different edge/WAF policies.",
+    "Blocking model-training bots (e.g. GPTBot, ClaudeBot) does not reduce the search-readiness score."
+  ]
+}

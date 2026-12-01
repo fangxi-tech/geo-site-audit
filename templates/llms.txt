@@ -1,0 +1,14 @@
+# Brand Name (Legal Entity Name)
+
+> One-sentence factual summary of what your company builds, who it serves, and where it is based.
+
+- [Full Structured Knowledge Document (llms-full.txt)](https://example.com/llms-full.txt): Complete specifications, pricing scope, compliance certifications, and FAQ in plain Markdown.
+
+## Core Pages
+- [Homepage](https://example.com/): Overview and core product positioning
+- [Products / Specifications](https://example.com/products/): Model numbers, regional voltage/compatibility, and current pricing
+- [Documentation](https://example.com/docs/): Verified setup guides and API references
+- [FAQ & Support](https://example.com/faq/): Warranty, certifications (UL/CE/FCC/ISO), and support policy
+
+## Key Guides & Research
+- [Buyer Evaluation Guide](https://example.com/guides/evaluation/): Transparent selection criteria and verification steps

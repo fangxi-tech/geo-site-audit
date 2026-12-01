@@ -1,0 +1,138 @@
+{
+  "version": "2026-12-01",
+  "note": "Vendor-documented crawler and control tokens. Blocking training bots does not penalize search-readiness scoring. Unverified domestic AI surfaces are explicitly marked unverified rather than guessed.",
+  "bots": [
+    {
+      "token": "OAI-SearchBot",
+      "vendor": "OpenAI",
+      "purpose": "search",
+      "affectsSearchScore": true,
+      "summary": "OpenAI search indexing crawler used to link and surface websites in ChatGPT search results.",
+      "docsUrl": "https://platform.openai.com/docs/bots",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "ChatGPT-User",
+      "vendor": "OpenAI",
+      "purpose": "user-retrieval",
+      "affectsSearchScore": false,
+      "summary": "User-triggered on-demand browsing agent invoked when a ChatGPT user asks to visit or check a page; vendor notes user-initiated fetches may follow different robots applicability than autonomous crawlers.",
+      "docsUrl": "https://platform.openai.com/docs/bots",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "GPTBot",
+      "vendor": "OpenAI",
+      "purpose": "training",
+      "affectsSearchScore": false,
+      "summary": "OpenAI model training crawler. Blocking GPTBot opts out of model training without blocking OAI-SearchBot search visibility.",
+      "docsUrl": "https://platform.openai.com/docs/bots",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "PerplexityBot",
+      "vendor": "Perplexity",
+      "purpose": "search",
+      "affectsSearchScore": true,
+      "summary": "Perplexity search index crawler used to discover and index pages for Perplexity answers.",
+      "docsUrl": "https://docs.perplexity.ai/guides/bots",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "Perplexity-User",
+      "vendor": "Perplexity",
+      "purpose": "user-retrieval",
+      "affectsSearchScore": false,
+      "summary": "User-triggered page fetcher invoked during live Perplexity answer retrieval.",
+      "docsUrl": "https://docs.perplexity.ai/guides/bots",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "Claude-SearchBot",
+      "vendor": "Anthropic",
+      "purpose": "search",
+      "affectsSearchScore": true,
+      "summary": "Anthropic search indexing crawler used to improve web search quality in Claude.",
+      "docsUrl": "https://support.anthropic.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "Claude-User",
+      "vendor": "Anthropic",
+      "purpose": "user-retrieval",
+      "affectsSearchScore": false,
+      "summary": "User-triggered web fetch agent when Claude users request live web content.",
+      "docsUrl": "https://support.anthropic.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "ClaudeBot",
+      "vendor": "Anthropic",
+      "purpose": "training",
+      "affectsSearchScore": false,
+      "summary": "Anthropic model training crawler. Blocking ClaudeBot does not penalize search-readiness.",
+      "docsUrl": "https://support.anthropic.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "Googlebot",
+      "vendor": "Google",
+      "purpose": "search",
+      "affectsSearchScore": true,
+      "summary": "Google Search crawler governing Google Search indexing and AI Overviews eligibility.",
+      "docsUrl": "https://developers.google.com/search/docs/crawling-indexing/google-common-crawlers",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "Google-Extended",
+      "vendor": "Google",
+      "purpose": "product-control",
+      "affectsSearchScore": false,
+      "summary": "Standalone Google product control token for Gemini training and specified grounding uses; does not control Google Search or AI Overviews.",
+      "docsUrl": "https://developers.google.com/search/docs/crawling-indexing/google-common-crawlers#google-extended",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "Bingbot",
+      "vendor": "Microsoft",
+      "purpose": "search",
+      "affectsSearchScore": true,
+      "summary": "Bing Search crawler used across Bing Search, Copilot Search, and downstream search APIs.",
+      "docsUrl": "https://www.bing.com/webmasters/help/which-crawlers-does-bing-use-8c184ec0",
+      "lastReviewed": "2026-12-01",
+      "verified": true
+    },
+    {
+      "token": "Baiduspider",
+      "vendor": "Baidu",
+      "purpose": "search",
+      "affectsSearchScore": false,
+      "summary": "Baidu Search web crawler. Documented for Baidu web indexing; standalone eligibility for specific domestic AI answer cards is unverified by public robots specs.",
+      "docsUrl": "https://ziyuan.baidu.com/college/articleinfo?id=3170",
+      "lastReviewed": "2026-12-01",
+      "verified": true,
+      "aiSurfaceNote": "unverified-ai-answer-mapping"
+    },
+    {
+      "token": "Bytespider",
+      "vendor": "ByteDance",
+      "purpose": "product-control",
+      "affectsSearchScore": false,
+      "summary": "ByteDance web crawler. Public documentation does not guarantee an exact mapping between Bytespider robots rules and every Doubao search surface.",
+      "docsUrl": "https://zhanzhang.toutiao.com/",
+      "lastReviewed": "2026-12-01",
+      "verified": false,
+      "aiSurfaceNote": "unverified-ai-answer-mapping"
+    }
+  ]
+}

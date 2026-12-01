@@ -1,0 +1,723 @@
+// Main GEO site audit orchestrator across all 7 diagnostic categories.
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fetchResource, getHeaderValues } from './fetch.js';
+import { interpretRobotsFetch, evaluateRobots } from './robots.js';
+import { analyzeHtml } from './html.js';
+import { analyzeJsonLd } from './jsonld.js';
+import { discoverSitemaps, deterministicSampleUrls } from './sitemap.js';
+import { scorePage, aggregateSiteScore } from './score.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const pkg = JSON.parse(await readFile(join(__dirname, '..', 'package.json'), 'utf8'));
+const botsCatalog = JSON.parse(await readFile(join(__dirname, '..', 'data', 'bots.json'), 'utf8'));
+
+export const SCHEMA_VERSION = '1.0.0';
+export const TOOL_VERSION = pkg.version;
+export const BOTS_CATALOG = botsCatalog;
+
+/**
+ * Parse HTTP X-Robots-Tag headers (supports repeated headers, comma-joined bot scopes,
+ * and parameterized directives such as `max-snippet: 0` without mistaking them for bot names).
+ */
+const ROBOT_PARAM_DIRECTIVES = new Set([
+  'max-snippet',
+  'max-image-preview',
+  'max-video-preview',
+  'unavailable_after',
+]);
+
+export function parseXRobotsHeaders(headerValues = []) {
+  const out = [];
+  for (const raw of headerValues) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) continue;
+
+    // Undici folds repeated headers with `, `; split token-by-token and track active bot scope.
+    const parts = trimmed.split(',').map(s => s.trim()).filter(Boolean);
+    let current = null;
+
+    for (const part of parts) {
+      const colonIdx = part.indexOf(':');
+      if (colonIdx !== -1) {
+        const left = part.slice(0, colonIdx).trim();
+        const right = part.slice(colonIdx + 1).trim();
+        const leftLower = left.toLowerCase();
+        if (/^[a-z0-9_-]+$/i.test(left) && !ROBOT_PARAM_DIRECTIVES.has(leftLower)) {
+          current = { bot: leftLower, directives: [] };
+          out.push(current);
+          if (right) current.directives.push(right.toLowerCase());
+          continue;
+        }
+      }
+      if (!current) {
+        current = { bot: '*', directives: [] };
+        out.push(current);
+      }
+      current.directives.push(part.toLowerCase());
+    }
+  }
+  return out.filter(entry => entry.directives.length > 0);
+}
+
+/**
+ * Parse HTTP Link headers for rel="canonical".
+ */
+export function parseLinkCanonicals(headerValues = [], pageUrl) {
+  const out = [];
+  for (const raw of headerValues) {
+    for (const part of String(raw ?? '').split(',')) {
+      const m = /<([^>]+)>/.exec(part);
+      if (!m) continue;
+      if (/;\s*rel\s*=\s*"?canonical"?/i.test(part)) {
+        try {
+          out.push(new URL(m[1].trim(), pageUrl).href);
+        } catch {
+          out.push(m[1].trim());
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function evaluateIndexingDirectives(xRobots, metaRobots, botToken) {
+  const target = String(botToken || '*').toLowerCase();
+  const applicable = [];
+  for (const entry of [...xRobots.map(e => ({ ...e, source: 'X-Robots-Tag' })), ...metaRobots.map(e => ({ ...e, source: 'meta-robots' }))]) {
+    if (entry.bot === '*' || entry.bot === target || target.startsWith(entry.bot)) {
+      applicable.push(entry);
+    }
+  }
+
+  const noindexHits = [];
+  const snippetRestrictions = [];
+  for (const entry of applicable) {
+    for (const d of entry.directives) {
+      if (d === 'noindex' || d === 'none') {
+        noindexHits.push(`${entry.source} (${entry.bot}): ${d}`);
+      }
+      if (d === 'nosnippet' || d.startsWith('max-snippet:')) {
+        snippetRestrictions.push(`${entry.source} (${entry.bot}): ${d}`);
+      }
+    }
+  }
+  return { applicable, noindexHits, snippetRestrictions };
+}
+
+function makeFinding(id, category, severity, url, summary, evidence, remediation, docsAnchor) {
+  return { id, category, severity, url, summary, evidence, remediation, docsAnchor: docsAnchor || `docs/rule-catalog.md#${id.toLowerCase()}` };
+}
+
+async function auditAlternateFile(url, expectedKind, fetcher) {
+  const res = await fetcher(url, {
+    accept: expectedKind === 'feed'
+      ? 'application/rss+xml,application/atom+xml,application/xml,text/xml;q=0.9,*/*;q=0.5'
+      : 'text/markdown,text/plain;q=0.9,*/*;q=0.5',
+    maxBytes: 512 * 1024,
+  });
+  if (res.error) return { url, state: 'unverified', status: res.status, error: res.error };
+  if (res.status === 404 || res.status === 410) return { url, state: 'absent', status: res.status };
+  if (!res.ok) return { url, state: 'unverified', status: res.status, error: `HTTP ${res.status}` };
+
+  const ct = (res.contentType || '').toLowerCase();
+  const head = (res.bodyText || '').slice(0, 400).trim();
+  const looksHtml = ct.includes('text/html') || /^<!doctype\s+html|^<html\b/i.test(head);
+  if (looksHtml) {
+    return { url, state: 'invalid', status: res.status, contentType: res.contentType, reason: 'HTTP 200 returned HTML fallback instead of plain text/markdown or XML' };
+  }
+
+  if (expectedKind === 'feed') {
+    const looksFeed = /<(?:rss|feed|rdf:rdf)\b/i.test(head);
+    if (!looksFeed) {
+      return { url, state: 'invalid', status: res.status, contentType: res.contentType, reason: 'HTTP 200 does not appear to be an RSS or Atom feed' };
+    }
+    return { url, state: 'present', status: res.status, contentType: res.contentType, bytes: res.bodyBuffer.length };
+  }
+
+  if (!head) {
+    return { url, state: 'invalid', status: res.status, contentType: res.contentType, reason: 'Returned empty response body' };
+  }
+  const mdLinks = (res.bodyText.match(/\[[^\]]+\]\(https?:\/\/[^)]+\)/g) || []).length;
+  return {
+    url,
+    state: 'present',
+    status: res.status,
+    contentType: res.contentType,
+    bytes: res.bodyBuffer.length,
+    markdownLinkCount: mdLinks,
+  };
+}
+
+async function auditSinglePage({ url, selectedBot, robotsState, fetcher, ownAgentToken }) {
+  const findings = [];
+  const coreChecks = {
+    HTTP_DELIVERY: 'unknown',
+    ROBOTS_ALLOW: 'unknown',
+    INDEXING_ALLOW: 'unknown',
+    MAIN_CONTENT: 'unknown',
+  };
+
+  // 1) Evaluate robots policy for selected bot, own audit agent, and full bot matrix
+  let selectedBotDecision = null;
+  let ownAgentAllowed = true;
+  const botMatrix = [];
+
+  if (robotsState.fetchState === 'ok' || robotsState.fetchState === 'missing' || robotsState.fetchState === 'unavailable') {
+    const ownEval = evaluateRobots(robotsState.parsed, ownAgentToken, url);
+    ownAgentAllowed = ownEval.allowed;
+
+    selectedBotDecision = evaluateRobots(robotsState.parsed, selectedBot, url);
+    if (selectedBotDecision.allowed) {
+      coreChecks.ROBOTS_ALLOW = 'pass';
+      findings.push(makeFinding(
+        'ROBOTS_ALLOW', 'access', 'pass', url,
+        `Robots policy allows ${selectedBot}`,
+        selectedBotDecision.reason,
+        'No change required for search crawling access.'
+      ));
+    } else {
+      coreChecks.ROBOTS_ALLOW = 'fail';
+      findings.push(makeFinding(
+        'ROBOTS_ALLOW', 'access', 'fail', url,
+        `Robots policy blocks ${selectedBot}`,
+        selectedBotDecision.reason,
+        `Add an explicit Allow rule for ${selectedBot} covering this path in /robots.txt if you want this URL indexed by AI search.`
+      ));
+    }
+
+    for (const bot of botsCatalog.bots) {
+      const ev = evaluateRobots(robotsState.parsed, bot.token, url);
+      botMatrix.push({
+        token: bot.token,
+        vendor: bot.vendor,
+        purpose: bot.purpose,
+        verified: bot.verified,
+        decision: ev.decision,
+        matchedGroup: ev.matchedGroup,
+        matchedRule: ev.matchedRule,
+        reason: ev.reason,
+        aiSurfaceNote: bot.aiSurfaceNote || null,
+      });
+    }
+  } else {
+    coreChecks.ROBOTS_ALLOW = 'unknown';
+    findings.push(makeFinding(
+      'ROBOTS_UNAVAILABLE', 'access', 'warn', url,
+      `Could not reliably parse /robots.txt (${robotsState.fetchState})`,
+      robotsState.error || `HTTP ${robotsState.status}`,
+      'Serve /robots.txt with HTTP 200 and Content-Type: text/plain (or 404 if intentionally absent); avoid 5xx, 403, or HTML SPA fallbacks.'
+    ));
+  }
+
+  // Respect audit agent's own robots.txt rule before fetching
+  if (!ownAgentAllowed) {
+    coreChecks.HTTP_DELIVERY = 'unknown';
+    coreChecks.INDEXING_ALLOW = 'unknown';
+    coreChecks.MAIN_CONTENT = 'unknown';
+    findings.push(makeFinding(
+      'AUDIT_AGENT_DISALLOWED', 'access', 'warn', url,
+      `Audit user-agent (${ownAgentToken}) is disallowed by /robots.txt; skipped HTTP page fetch`,
+      `Evaluated path against User-agent: ${ownAgentToken}`,
+      'Allow geo-site-audit in robots.txt or pass a permitted --user-agent when auditing your own site.'
+    ));
+    return {
+      url,
+      finalUrl: url,
+      http: { skippedByRobots: true },
+      robots: { selectedBot, decision: selectedBotDecision, matrix: botMatrix },
+      indexing: null,
+      readability: null,
+      structuredData: null,
+      evidence: null,
+      alternatesDeclared: { markdown: [], feeds: [] },
+      findings,
+      readiness: scorePage(coreChecks),
+    };
+  }
+
+  // 2) Fetch the target URL (observed HTTP access kept separate from simulated bot policy)
+  const res = await fetchResource(url, fetcher.options);
+  const finalUrl = res.finalUrl || url;
+  const ctLower = (res.contentType || '').toLowerCase();
+  const isHtml = ctLower.includes('text/html') || ctLower.includes('application/xhtml+xml');
+
+  if (res.error) {
+    coreChecks.HTTP_DELIVERY = 'fail';
+    findings.push(makeFinding(
+      'HTTP_FETCH_ERROR', 'access', 'fail', url,
+      'Failed to fetch URL over HTTP',
+      res.error,
+      'Verify DNS, TLS certificate, server availability, and response latency within the configured timeout.'
+    ));
+  } else if (!res.ok) {
+    coreChecks.HTTP_DELIVERY = 'fail';
+    findings.push(makeFinding(
+      'HTTP_NON_2XX', 'access', 'fail', finalUrl,
+      `Page returned HTTP ${res.status}`,
+      `Status ${res.status} after ${res.redirectChain.length} redirect(s)`,
+      'Ensure public landing pages return HTTP 200 OK without auth/WAF blocks.'
+    ));
+  } else if (!isHtml) {
+    coreChecks.HTTP_DELIVERY = 'fail';
+    findings.push(makeFinding(
+      'HTTP_NON_HTML', 'access', 'fail', finalUrl,
+      `Expected HTML document, received ${res.contentType || 'unknown content-type'}`,
+      `Content-Type: ${res.contentType || '(missing)'}`,
+      'Point the audit at a public HTML page or serve HTML with Content-Type: text/html; charset=utf-8.'
+    ));
+  } else if (res.redirectChain.length > 2) {
+    coreChecks.HTTP_DELIVERY = 'warn';
+    findings.push(makeFinding(
+      'HTTP_LONG_REDIRECT_CHAIN', 'access', 'warn', finalUrl,
+      `Long redirect chain (${res.redirectChain.length} hops)`,
+      res.redirectChain.map(r => `${r.status} ${r.from} -> ${r.to}`).join(' | '),
+      'Collapse multi-hop redirects to a single 301/308 hop to the canonical HTTPS URL.'
+    ));
+  } else {
+    coreChecks.HTTP_DELIVERY = 'pass';
+    findings.push(makeFinding(
+      'HTTP_DELIVERY', 'access', 'pass', finalUrl,
+      `Observed audit HTTP fetch succeeded (${res.status} HTML)`,
+      `${res.status} ${res.contentType} (${res.bodyBuffer.length} bytes, ${res.durationMs} ms, ${res.redirectChain.length} redirects). Note: establishes access for this audit user-agent only.`,
+      'No action required.'
+    ));
+  }
+
+  // If final URL changed path/origin via redirect, re-check robots against final URL if same origin
+  if (res.ok && finalUrl !== url && robotsState.parsed) {
+    try {
+      if (new URL(finalUrl).origin === new URL(url).origin) {
+        const finalEval = evaluateRobots(robotsState.parsed, selectedBot, finalUrl);
+        if (!finalEval.allowed && coreChecks.ROBOTS_ALLOW !== 'fail') {
+          coreChecks.ROBOTS_ALLOW = 'fail';
+          selectedBotDecision = finalEval;
+          findings.push(makeFinding(
+            'ROBOTS_DISALLOW_AFTER_REDIRECT', 'access', 'fail', finalUrl,
+            `Final redirected URL is blocked for ${selectedBot}`,
+            finalEval.reason,
+            `Allow ${selectedBot} on the final canonical path ${finalEval.target}.`
+          ));
+        }
+      }
+    } catch {}
+  }
+
+  if (coreChecks.HTTP_DELIVERY === 'fail') {
+    return {
+      url,
+      finalUrl,
+      http: { status: res.status, contentType: res.contentType, redirectChain: res.redirectChain, durationMs: res.durationMs, error: res.error },
+      robots: { selectedBot, decision: selectedBotDecision, matrix: botMatrix },
+      indexing: null,
+      readability: null,
+      structuredData: null,
+      evidence: null,
+      alternatesDeclared: { markdown: [], feeds: [] },
+      findings,
+      readiness: scorePage(coreChecks),
+    };
+  }
+
+  // 3) Analyze initial HTML
+  const parsedHtml = analyzeHtml(res.bodyText, finalUrl);
+
+  // 4) Indexing & page identity
+  const xRobots = parseXRobotsHeaders(getHeaderValues(res.headers, 'x-robots-tag'));
+  const httpCanonicals = parseLinkCanonicals(getHeaderValues(res.headers, 'link'), finalUrl);
+  const allCanonicals = [...new Set([...parsedHtml.canonicals, ...httpCanonicals])];
+  const indexingEval = evaluateIndexingDirectives(xRobots, parsedHtml.metaRobots, selectedBot);
+
+  if (indexingEval.noindexHits.length > 0) {
+    coreChecks.INDEXING_ALLOW = 'fail';
+    findings.push(makeFinding(
+      'INDEXING_NOINDEX', 'indexing', 'fail', finalUrl,
+      `Indexing blocked by noindex directive for ${selectedBot}`,
+      indexingEval.noindexHits.join('; '),
+      'Remove noindex/none from X-Robots-Tag and <meta name="robots"> on public pages intended for AI search citation.'
+    ));
+  } else if (indexingEval.snippetRestrictions.length > 0 || parsedHtml.dataNosnippetCount > 0) {
+    coreChecks.INDEXING_ALLOW = 'warn';
+    const evidenceParts = [...indexingEval.snippetRestrictions];
+    if (parsedHtml.dataNosnippetCount > 0) evidenceParts.push(`data-nosnippet attributes: ${parsedHtml.dataNosnippetCount}`);
+    findings.push(makeFinding(
+      'INDEXING_SNIPPET_RESTRICTED', 'indexing', 'warn', finalUrl,
+      'Snippet/excerpt extraction is restricted by robots or data-nosnippet directives',
+      evidenceParts.join('; '),
+      'Review nosnippet / max-snippet / data-nosnippet settings if you want search engines to quote factual passages.'
+    ));
+  } else {
+    coreChecks.INDEXING_ALLOW = 'pass';
+    findings.push(makeFinding(
+      'INDEXING_ALLOW', 'indexing', 'pass', finalUrl,
+      'No blocking noindex or nosnippet directive detected',
+      `X-Robots-Tag: ${xRobots.length ? JSON.stringify(xRobots) : 'none'}; meta robots: ${parsedHtml.metaRobots.length ? JSON.stringify(parsedHtml.metaRobots) : 'none'}`,
+      'No action required.'
+    ));
+  }
+
+  if (allCanonicals.length > 1) {
+    findings.push(makeFinding(
+      'CANONICAL_CONFLICT', 'indexing', 'warn', finalUrl,
+      'Multiple conflicting canonical URLs declared',
+      allCanonicals.join(' vs '),
+      'Emit a single canonical URL consistently across HTML <link rel="canonical"> and HTTP Link headers.'
+    ));
+  } else if (allCanonicals.length === 1) {
+    try {
+      const canUrl = new URL(allCanonicals[0]);
+      const finUrl = new URL(finalUrl);
+      if (canUrl.origin !== finUrl.origin) {
+        findings.push(makeFinding(
+          'CANONICAL_CROSS_DOMAIN', 'indexing', 'warn', finalUrl,
+          'Canonical points to a different origin',
+          `${finalUrl} -> canonical ${allCanonicals[0]}`,
+          'Confirm this cross-domain canonical is intentional; otherwise point canonical to this page’s own origin.'
+        ));
+      }
+    } catch {}
+  } else {
+    findings.push(makeFinding(
+      'CANONICAL_MISSING', 'indexing', 'warn', finalUrl,
+      'No canonical URL declared',
+      'Missing <link rel="canonical"> and HTTP Link canonical',
+      'Add <link rel="canonical" href="..."> pointing to the preferred HTTPS URL.'
+    ));
+  }
+
+  if (!parsedHtml.lang) {
+    findings.push(makeFinding(
+      'HTML_LANG_MISSING', 'indexing', 'warn', finalUrl,
+      'Missing lang attribute on <html> element',
+      '<html> tag has no lang attribute',
+      'Declare primary page language (e.g. <html lang="en"> or <html lang="zh-CN">).'
+    ));
+  }
+
+  // 5) Initial-HTML readability assessment
+  const r = parsedHtml.readability;
+  if (r.probableChallenge) {
+    coreChecks.HTTP_DELIVERY = 'fail';
+    coreChecks.MAIN_CONTENT = 'fail';
+    findings.push(makeFinding(
+      'PROBABLE_CHALLENGE_PAGE', 'readability', 'fail', finalUrl,
+      'Response appears to be a bot challenge or interstitial page',
+      `Title: "${parsedHtml.title}" | Excerpt: "${r.excerpt.slice(0, 120)}"`,
+      'Allow verified search crawlers past WAF/bot challenges for public content paths.'
+    ));
+  } else if (r.probableLoginWall) {
+    coreChecks.MAIN_CONTENT = 'fail';
+    findings.push(makeFinding(
+      'PROBABLE_LOGIN_WALL', 'readability', 'fail', finalUrl,
+      'Response appears gated behind a login wall',
+      `Title: "${parsedHtml.title}" | Excerpt: "${r.excerpt.slice(0, 120)}"`,
+      'Expose public documentation or product specifications without authentication if intended for AI citation.'
+    ));
+  } else if (r.possibleJsShell) {
+    coreChecks.MAIN_CONTENT = 'fail';
+    findings.push(makeFinding(
+      'POSSIBLE_JS_SHELL', 'readability', 'fail', finalUrl,
+      'Initial HTML looks like a client-rendered JavaScript shell with almost no extractable content',
+      `Container: ${r.container}, units: ${r.units}, chars: ${r.chars}, SPA roots: ${JSON.stringify(r.spaRoots)}${r.noscriptExcerpt ? `, noscript: "${r.noscriptExcerpt.slice(0, 80)}"` : ''}`,
+      'Enable SSR or static pre-rendering so primary copy, specifications, and headings ship inside the initial HTML response.'
+    ));
+  } else if (r.units < 60 && r.chars < 220) {
+    coreChecks.MAIN_CONTENT = 'warn';
+    findings.push(makeFinding(
+      'THIN_INITIAL_HTML', 'readability', 'warn', finalUrl,
+      'Initial HTML contains very little main text content',
+      `Container: ${r.container}, units: ${r.units}, chars: ${r.chars}, H1s: ${parsedHtml.h1s.length}`,
+      'Verify key facts, specifications, and copy are rendered in initial HTML rather than images or deferred scripts.'
+    ));
+  } else if (parsedHtml.h1s.length === 0 || !parsedHtml.title) {
+    coreChecks.MAIN_CONTENT = 'warn';
+    findings.push(makeFinding(
+      'MISSING_TITLE_OR_H1', 'readability', 'warn', finalUrl,
+      'Initial HTML has body text but is missing <title> or <h1>',
+      `title: ${parsedHtml.title ? `"${parsedHtml.title}"` : 'missing'}, H1 count: ${parsedHtml.h1s.length}`,
+      'Add a descriptive <title> and a single clear <h1> summarizing the page topic.'
+    ));
+  } else {
+    coreChecks.MAIN_CONTENT = 'pass';
+    findings.push(makeFinding(
+      'MAIN_CONTENT', 'readability', 'pass', finalUrl,
+      'Substantive main content extracted from initial HTML',
+      `Container: ${r.container}, ${r.units} word-units (${r.chars} chars), H1: "${parsedHtml.h1s[0].slice(0, 80)}", paragraphs: ${r.paragraphs}, tables: ${r.tableCount}`,
+      'No action required.'
+    ));
+  }
+
+  // 6) Structured data (JSON-LD)
+  const jsonld = analyzeJsonLd(parsedHtml.jsonLdBlocks);
+  if (jsonld.blockCount === 0) {
+    findings.push(makeFinding(
+      'JSONLD_ABSENT', 'structured-data', 'warn', finalUrl,
+      'No Schema.org JSON-LD blocks detected',
+      '0 <script type="application/ld+json"> blocks',
+      'Add accurate Schema.org JSON-LD (e.g. Organization, Product, Article, FAQPage) matching visible page facts.'
+    ));
+  } else {
+    for (const bad of jsonld.invalidBlocks) {
+      findings.push(makeFinding(
+        'JSONLD_MALFORMED', 'structured-data', 'fail', finalUrl,
+        `Malformed JSON-LD block #${bad.index + 1}`,
+        bad.error,
+        'Fix JSON syntax in the <script type="application/ld+json"> block and validate with a JSON parser in CI.'
+      ));
+    }
+    if (jsonld.unresolvedRefs.length > 0) {
+      findings.push(makeFinding(
+        'JSONLD_UNRESOLVED_ID', 'structured-data', 'warn', finalUrl,
+        'JSON-LD contains unresolved local @id references',
+        jsonld.unresolvedRefs.join(', '),
+        'Ensure every local fragment @id reference corresponds to an entity defined in the page graph.'
+      ));
+    }
+    const missingReq = jsonld.profileChecks.filter(c => c.missingRequired.length > 0);
+    if (missingReq.length > 0) {
+      findings.push(makeFinding(
+        'JSONLD_MISSING_REQUIRED', 'structured-data', 'warn', finalUrl,
+        'JSON-LD entity is missing core profile fields',
+        missingReq.map(c => `${c.type} missing [${c.missingRequired.join(', ')}]`).join('; '),
+        'Populate required Schema.org properties matching visible page facts.'
+      ));
+    }
+    if (jsonld.validBlockCount > 0 && jsonld.invalidBlocks.length === 0 && missingReq.length === 0) {
+      findings.push(makeFinding(
+        'JSONLD_VALID', 'structured-data', 'pass', finalUrl,
+        `Parsed ${jsonld.validBlockCount} valid Schema.org JSON-LD block(s)`,
+        `Types: ${jsonld.types.join(', ') || 'none'}${jsonld.unassessedBlocks.length ? ` (${jsonld.unassessedBlocks.length} non-schema.org block(s) unassessed)` : ''}`,
+        'No action required.'
+      ));
+    }
+  }
+
+  // 7) Citation evidence (descriptive only — never affects numeric readiness score)
+  const ev = parsedHtml.evidence;
+  const evidenceSummaryParts = [];
+  if (ev.visibleDates.length > 0 || ev.articleMetaDates.length > 0) {
+    const sampleDate = ev.visibleDates[0]?.datetime || ev.visibleDates[0]?.text || ev.articleMetaDates[0]?.value;
+    evidenceSummaryParts.push(`date=${sampleDate}`);
+  }
+  if (ev.labeledTables.length > 0) {
+    evidenceSummaryParts.push(`labeledTables=${ev.labeledTables.length} (headers: ${ev.labeledTables[0].headers.slice(0, 4).join(' / ')})`);
+  }
+  if (ev.externalLinkCount > 0) {
+    evidenceSummaryParts.push(`externalLinks=${ev.externalLinkCount}`);
+  }
+  if (ev.metaAuthor) {
+    evidenceSummaryParts.push(`author=${ev.metaAuthor}`);
+  }
+  findings.push(makeFinding(
+    'CITATION_EVIDENCE_SUMMARY', 'citation-evidence', 'pass', finalUrl,
+    evidenceSummaryParts.length
+      ? 'Observable citation evidence extracted from initial HTML (descriptive)'
+      : 'No dated metadata, labeled tables, or external source links detected in initial HTML (descriptive)',
+    evidenceSummaryParts.length ? evidenceSummaryParts.join(' | ') : 'Consider adding visible update dates, structured specification tables (<th>/<td>), and primary source citations where relevant.',
+    'Citation evidence is descriptive and excluded from the technical readiness score.'
+  ));
+
+  return {
+    url,
+    finalUrl,
+    http: {
+      status: res.status,
+      contentType: res.contentType,
+      bytes: res.bodyBuffer.length,
+      truncated: res.truncated,
+      durationMs: res.durationMs,
+      redirectChain: res.redirectChain,
+    },
+    robots: {
+      selectedBot,
+      decision: selectedBotDecision,
+      matrix: botMatrix,
+    },
+    indexing: {
+      lang: parsedHtml.lang,
+      title: parsedHtml.title,
+      metaDescription: parsedHtml.metaDescription,
+      canonicals: allCanonicals,
+      hreflangs: parsedHtml.hreflangs,
+      xRobots,
+      metaRobots: parsedHtml.metaRobots,
+      noindexHits: indexingEval.noindexHits,
+      snippetRestrictions: indexingEval.snippetRestrictions,
+      dataNosnippetCount: parsedHtml.dataNosnippetCount,
+    },
+    readability: parsedHtml.readability,
+    structuredData: jsonld,
+    evidence: ev,
+    alternatesDeclared: {
+      markdown: parsedHtml.markdownAlternates,
+      feeds: parsedHtml.feedAlternates,
+    },
+    findings,
+    readiness: scorePage(coreChecks),
+  };
+}
+
+/**
+ * Run a full GEO site audit for a target URL (plus optional deterministic sitemap sample).
+ */
+export async function runAudit(inputUrl, options = {}) {
+  const normalizedTarget = new URL(inputUrl);
+  if (!['http:', 'https:'].includes(normalizedTarget.protocol)) {
+    throw new Error(`Unsupported URL protocol: ${normalizedTarget.protocol}`);
+  }
+  const origin = normalizedTarget.origin;
+  const selectedBot = options.bot || 'OAI-SearchBot';
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const sitemapSample = Math.max(0, Number(options.sitemapSample ?? 0));
+  const allowPrivate = Boolean(options.allowPrivate);
+  const userAgent = options.userAgent || `geo-site-audit/${TOOL_VERSION} (+https://fangxi.tech/)`;
+  const ownAgentToken = userAgent.split(/[\/\s(]/)[0] || 'geo-site-audit';
+
+  const fetchOpts = { timeoutMs, userAgent, allowPrivate };
+  const fetcher = (u, extra = {}) => fetchResource(u, { ...fetchOpts, ...extra });
+  fetcher.options = fetchOpts;
+
+  // 1) Fetch and interpret /robots.txt for this origin
+  const robotsUrl = `${origin}/robots.txt`;
+  const robotsFetch = await fetcher(robotsUrl, { accept: 'text/plain,*/*;q=0.5', maxBytes: 512 * 1024 });
+  const robotsState = interpretRobotsFetch(robotsFetch);
+
+  // 2) Audit the primary supplied URL
+  const primaryPage = await auditSinglePage({
+    url: normalizedTarget.href,
+    selectedBot,
+    robotsState,
+    fetcher,
+    ownAgentToken,
+  });
+
+  // 3) Discover sitemaps (from robots.txt Sitemap: directives or /sitemap.xml fallback)
+  const declaredSitemaps = robotsState.parsed?.sitemaps || [];
+  const sitemap = await discoverSitemaps({
+    origin,
+    declaredSitemaps,
+    fetcher,
+    sameOriginOnly: true,
+  });
+
+  // 4) Optional deterministic same-origin sitemap sampling
+  const sampledUrls = sitemapSample > 0
+    ? deterministicSampleUrls(sitemap.urls, sitemapSample, new Set([normalizedTarget.href, primaryPage.finalUrl]))
+    : [];
+  const sampledPages = [];
+  for (const sampleUrl of sampledUrls) {
+    sampledPages.push(await auditSinglePage({
+      url: sampleUrl,
+      selectedBot,
+      robotsState,
+      fetcher,
+      ownAgentToken,
+    }));
+  }
+
+  // 5) Optional alternate representations (/llms.txt, /llms-full.txt, declared markdown & feeds)
+  const llmsTxt = await auditAlternateFile(`${origin}/llms.txt`, 'markdown', fetcher);
+  const llmsFullTxt = await auditAlternateFile(`${origin}/llms-full.txt`, 'markdown', fetcher);
+
+  const declaredMd = [];
+  for (const alt of (primaryPage.alternatesDeclared?.markdown || []).slice(0, 2)) {
+    if (alt.href === `${origin}/llms.txt` || alt.href === `${origin}/llms-full.txt`) {
+      declaredMd.push({ ...alt, reusedFromRoot: true, state: alt.href.endsWith('/llms.txt') ? llmsTxt.state : llmsFullTxt.state });
+    } else {
+      declaredMd.push({ ...alt, ...(await auditAlternateFile(alt.href, 'markdown', fetcher)) });
+    }
+  }
+  const declaredFeeds = [];
+  for (const feed of (primaryPage.alternatesDeclared?.feeds || []).slice(0, 2)) {
+    declaredFeeds.push({ ...feed, ...(await auditAlternateFile(feed.href, 'feed', fetcher)) });
+  }
+
+  const siteFindings = [];
+  if (sitemap.urls.length === 0) {
+    siteFindings.push(makeFinding(
+      'SITEMAP_MISSING_OR_EMPTY', 'sitemap', 'warn', `${origin}/sitemap.xml`,
+      'No valid XML sitemap URLs discovered (advisory)',
+      `Discovered ${sitemap.discoveredCount} candidate(s), read ${sitemap.readCount}, listed 0 valid same-origin URLs`,
+      'Publish a valid /sitemap.xml and declare it via Sitemap: in /robots.txt to accelerate URL discovery.'
+    ));
+  } else if (sitemap.localhostUrls.length > 0) {
+    siteFindings.push(makeFinding(
+      'SITEMAP_LOCALHOST_URL', 'sitemap', 'fail', `${origin}/sitemap.xml`,
+      'Sitemap contains local development URLs',
+      sitemap.localhostUrls.slice(0, 3).join(', '),
+      'Ensure production sitemap.xml only emits canonical public HTTPS URLs.'
+    ));
+  } else {
+    siteFindings.push(makeFinding(
+      'SITEMAP_DISCOVERED', 'sitemap', 'pass', `${origin}/sitemap.xml`,
+      `Discovered ${sitemap.urls.length} same-origin URL(s) across ${sitemap.readCount} sitemap document(s)`,
+      `Sampled additional pages: ${sampledPages.length} (requested --sitemap-sample ${sitemapSample})${sitemap.truncatedBranches ? `; truncated branches: ${sitemap.truncatedBranches}` : ''}`,
+      'No action required.'
+    ));
+  }
+
+  for (const [label, check] of [['llms.txt', llmsTxt], ['llms-full.txt', llmsFullTxt]]) {
+    if (check.state === 'invalid') {
+      siteFindings.push(makeFinding(
+        'ALTERNATE_HTML_FALLBACK', 'alternates', 'warn', check.url,
+        `/${label} returned HTTP 200 but appears invalid (${check.reason})`,
+        `Status ${check.status}, Content-Type: ${check.contentType || 'unknown'}`,
+        `Serve /${label} as UTF-8 text/plain or return a true HTTP 404 when not published.`
+      ));
+    }
+  }
+
+  const pages = [primaryPage, ...sampledPages];
+  const readiness = aggregateSiteScore(pages);
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    tool: { name: 'geo-site-audit', version: TOOL_VERSION, userAgent },
+    auditedAt: new Date().toISOString(),
+    targetUrl: normalizedTarget.href,
+    origin,
+    evaluatedBot: selectedBot,
+    limits: {
+      timeoutMs,
+      sitemapSampleRequested: sitemapSample,
+      sitemapSampleExecuted: sampledPages.length,
+      sameOriginOnly: true,
+    },
+    robotsTxt: {
+      url: robotsUrl,
+      fetchState: robotsState.fetchState,
+      status: robotsState.status,
+      truncated: robotsState.parsed?.truncated ?? false,
+      sitemapsDeclared: declaredSitemaps,
+      parseWarnings: robotsState.parsed?.warnings || [],
+    },
+    sitemap: {
+      discoveredCount: sitemap.discoveredCount,
+      readCount: sitemap.readCount,
+      listedUrlCount: sitemap.urls.length,
+      sampledUrlCount: sampledPages.length,
+      localhostUrlCount: sitemap.localhostUrls.length,
+      invalidUrlCount: sitemap.invalidUrls.length,
+      outOfScopeCount: sitemap.outOfScopeCount,
+      cyclesDetected: sitemap.cyclesDetected,
+      truncatedBranches: sitemap.truncatedBranches,
+      documents: sitemap.documents,
+    },
+    alternates: {
+      llmsTxt,
+      llmsFullTxt,
+      markdownAlternates: declaredMd,
+      feedAlternates: declaredFeeds,
+    },
+    readiness,
+    siteFindings,
+    pages,
+    caveats: [
+      'Initial-HTML readiness grades observable HTTP delivery, robots policy, indexing directives, and initial-HTML text extraction for the evaluated search bot.',
+      'Technical readiness does not guarantee citations or rankings in any AI answer engine.',
+      'Observed HTTP status applies only to the configured audit user-agent; third-party bots may encounter different edge/WAF policies.',
+      'Blocking model-training bots (e.g. GPTBot, ClaudeBot) does not reduce the search-readiness score.',
+    ],
+  };
+}

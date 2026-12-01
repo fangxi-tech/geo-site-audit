@@ -1,0 +1,39 @@
+# Example robots.txt demonstrating independent Search vs. Training policy choices
+# Reference: RFC 9309 (https://www.rfc-editor.org/rfc/rfc9309.html)
+
+# ------------------------------------------------------------------
+# 1. AI Search & Retrieval Crawlers (Allow public pages for citation)
+# ------------------------------------------------------------------
+User-agent: OAI-SearchBot
+Allow: /docs/public/
+Disallow: /docs/
+Disallow: /admin/
+
+User-agent: PerplexityBot
+Allow: /docs/public/
+Disallow: /docs/
+Disallow: /admin/
+
+User-agent: Claude-SearchBot
+Allow: /docs/public/
+Disallow: /docs/
+Disallow: /admin/
+
+# ------------------------------------------------------------------
+# 2. Model Training Crawlers (Optional opt-out; zero search penalty)
+# ------------------------------------------------------------------
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+# ------------------------------------------------------------------
+# 3. Default Rule for General Crawlers
+# ------------------------------------------------------------------
+User-agent: *
+Allow: /docs/public/
+Disallow: /docs/
+Disallow: /admin/
+
+Sitemap: https://example.com/sitemap.xml

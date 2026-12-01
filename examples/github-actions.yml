@@ -1,0 +1,27 @@
+name: GEO Readiness Gate
+
+on:
+  pull_request:
+  schedule:
+    - cron: '0 2 * * 1'
+
+jobs:
+  geo-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Audit production landing page
+        uses: fangxi-tech/geo-site-audit@v1
+        with:
+          url: https://example.com/
+          bot: OAI-SearchBot
+          sitemap-sample: 3
+          fail-below: 85
+          format: md
+          output: geo-audit-report.md
+      - name: Publish report to job summary
+        if: always()
+        run: cat geo-audit-report.md >> "$GITHUB_STEP_SUMMARY"

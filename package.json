@@ -1,0 +1,55 @@
+{
+  "name": "geo-site-audit",
+  "version": "1.0.0",
+  "description": "Zero-dependency CLI to audit whether web pages are fetchable, readable from initial HTML, and citation-ready for AI search engines (GEO).",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "geo-site-audit": "./bin/geo-site-audit.js"
+  },
+  "exports": {
+    ".": "./src/audit.js",
+    "./robots": "./src/robots.js",
+    "./html": "./src/html.js",
+    "./jsonld": "./src/jsonld.js",
+    "./sitemap": "./src/sitemap.js",
+    "./score": "./src/score.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "data/",
+    "schemas/",
+    "templates/",
+    "checklists/",
+    "docs/",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "audit": "node bin/geo-site-audit.js"
+  },
+  "keywords": [
+    "geo",
+    "generative-engine-optimization",
+    "ai-search",
+    "robots-txt",
+    "rfc-9309",
+    "llms-txt",
+    "json-ld",
+    "schema-org",
+    "seo-audit",
+    "cli"
+  ],
+  "author": "FANGXI (深圳市方曦智能科技有限公司) <vinsonwrs@gmail.com> (https://fangxi.tech/)",
+  "license": "MIT",
+  "homepage": "https://fangxi.tech/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fangxi-tech/geo-site-audit.git"
+  }
+}
