@@ -12,6 +12,17 @@ const ALWAYS_EXCLUDED_CONTAINERS = new Set(['nav', 'aside', 'script', 'style', '
 const LANDMARK_CHROME_OUTSIDE_MAIN = new Set(['header', 'footer']);
 const SPA_ROOT_IDS = new Set(['root', 'app', '__next', '__nuxt', 'svelte', '___gatsby']);
 
+// Elements that may appear before <body> without implying it. Any other start tag (or
+// non-whitespace text) opens an implicit <body>, because the <html>, <head>, and <body>
+// tags are all optional in HTML.
+const HEAD_LEVEL_ELEMENTS = new Set([
+  'html', 'head', 'body', 'title', 'meta', 'link', 'base', 'script', 'style', 'noscript', 'template',
+]);
+
+// When <main>/<article> holds less than this share of the visible body text (e.g. one small
+// <article> teaser card on a page whose copy lives in plain <div>s), measure the body instead.
+const MIN_MAIN_CONTAINER_SHARE = 0.25;
+
 const NAMED_ENTITIES = {
   amp: '&',
   lt: '<',
@@ -117,6 +128,12 @@ export function tokenizeHtml(html) {
         p += 2;
         break;
       }
+      // A stray "/" that is not part of "/>" (e.g. `<br/ >`, `<a href="x"/class="y">`) is ignored
+      // by the HTML parser. Skip it explicitly so the attribute loop always makes progress.
+      if (src[p] === '/') {
+        p += 1;
+        continue;
+      }
 
       const attrStart = p;
       while (p < len && !/[\s=/>]/.test(src[p])) p++;
@@ -140,6 +157,8 @@ export function tokenizeHtml(html) {
         }
       }
       if (attrName) attrs[attrName] = attrVal;
+      // Defensive guard: never spin on a character the attribute grammar cannot consume.
+      if (p === attrStart) p += 1;
     }
 
     tokens.push({ type: 'start', tag, attrs, selfClosing: selfClosing || VOID_ELEMENTS.has(tag) });
@@ -241,6 +260,9 @@ export function analyzeHtml(html, pageUrl) {
   const stack = [];
   let inMainOrArticle = 0;
   let inBody = 0;
+  let implicitBody = false; // set once body content starts without an explicit <body> tag
+  let inHead = false;
+  const bodyActive = () => inBody > 0 || implicitBody;
   let excludedDepth = 0;
   let hiddenDepth = 0;
   let noscriptDepth = 0;
@@ -268,6 +290,13 @@ export function analyzeHtml(html, pageUrl) {
         htmlLang = attrs.lang.trim();
       }
       if ('data-nosnippet' in attrs) dataNosnippetCount += 1;
+
+      if (tag === 'head') {
+        inHead = true;
+      } else if (!HEAD_LEVEL_ELEMENTS.has(tag)) {
+        inHead = false;
+        implicitBody = true;
+      }
 
       if (tag === 'meta') {
         const name = (attrs.name || '').toLowerCase();
@@ -329,7 +358,7 @@ export function analyzeHtml(html, pageUrl) {
       }
 
       const visible = hiddenDepth === 0 && excludedDepth === 0;
-      if (visible && inBody > 0) {
+      if (visible && bodyActive()) {
         if (tag === 'p') {
           if (inMainOrArticle > 0) mainParagraphs += 1;
           bodyParagraphs += 1;
@@ -380,9 +409,12 @@ export function analyzeHtml(html, pageUrl) {
       const clean = normalizeWhitespace(decoded);
       if (!clean) continue;
 
+      // Non-whitespace text outside <head> belongs to the (possibly implicit) body.
+      if (!inHead) implicitBody = true;
+
       if (activeSpaRoot) activeSpaRoot.textLen += clean.length;
       if (inMainOrArticle > 0) mainTextParts.push(clean);
-      if (inBody > 0) bodyTextParts.push(clean);
+      if (bodyActive()) bodyTextParts.push(clean);
       if (activeHeading) activeHeading.text += ` ${clean}`;
       if (activeTime) activeTime.text += ` ${clean}`;
       if (activeAnchor) activeAnchor.text += ` ${clean}`;
@@ -396,6 +428,10 @@ export function analyzeHtml(html, pageUrl) {
       const { tag } = tok;
       if (tag === 'title') inTitle = false;
       if (tag === 'script') activeJsonLd = false;
+      if (tag === 'head') {
+        inHead = false;
+        implicitBody = true; // everything after </head> is body content, with or without <body>
+      }
 
       if (activeHeading && activeHeading.tag === tag) {
         const text = normalizeWhitespace(activeHeading.text);
@@ -463,11 +499,18 @@ export function analyzeHtml(html, pageUrl) {
     }
   }
 
-  const usedMainContainer = mainTextParts.length > 0;
-  const extractedText = normalizeWhitespace((usedMainContainer ? mainTextParts : bodyTextParts).join(' '));
-  const metrics = measureTextUnits(extractedText, htmlLang);
   const fullBodyText = normalizeWhitespace(bodyTextParts.join(' '));
   const fullBodyMetrics = measureTextUnits(fullBodyText, htmlLang);
+  const mainText = normalizeWhitespace(mainTextParts.join(' '));
+  const mainMetrics = measureTextUnits(mainText, htmlLang);
+  // Prefer <main>/<article> only when it actually carries the page's copy.
+  const mainContainerShare = mainTextParts.length > 0 && fullBodyMetrics.units > 0
+    ? Math.round((mainMetrics.units / fullBodyMetrics.units) * 1000) / 1000
+    : null;
+  const usedMainContainer = mainTextParts.length > 0
+    && (mainContainerShare === null || mainContainerShare >= MIN_MAIN_CONTAINER_SHARE);
+  const extractedText = usedMainContainer ? mainText : fullBodyText;
+  const metrics = usedMainContainer ? mainMetrics : fullBodyMetrics;
   const noscriptClean = normalizeWhitespace(noscriptText);
 
   // Detect probable challenge/login pages separately from JS-only shells
@@ -508,6 +551,7 @@ export function analyzeHtml(html, pageUrl) {
     dataNosnippetCount,
     readability: {
       container: usedMainContainer ? 'main-or-article' : 'body-fallback',
+      mainContainerShare,
       chars: metrics.chars,
       units: metrics.units,
       bodyChars: fullBodyMetrics.chars,

@@ -41,6 +41,16 @@ function startFixtureServer(mode = 'healthy') {
       return;
     }
 
+    if (path === '/sitemap.xml' && mode === 'sitemap-foreign-origin') {
+      res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8' });
+      res.end(`<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://other-host.example/docs/a/</loc></url>
+  <url><loc>https://other-host.example/docs/b/</loc></url>
+</urlset>`);
+      return;
+    }
+
     if (path === '/sitemap.xml') {
       const origin = `http://127.0.0.1:${server.address().port}`;
       res.writeHead(200, { 'content-type': 'application/xml; charset=utf-8' });
@@ -96,6 +106,37 @@ function startFixtureServer(mode = 'healthy') {
         'x-robots-tag': 'max-snippet: 0',
       });
       res.end('<!doctype html><html lang="en"><head><title>Max Snippet</title></head><body><main><h1>Snippet Limited</h1><p>This full server-rendered engineering specification document contains verified product parameters, pricing scope, and compliance details directly inside initial HTML, while declaring max-snippet: 0 in X-Robots-Tag so the parser must recognize max-snippet as a directive rather than a bot token name.</p></main></body></html>');
+      return;
+    }
+
+    const challengeHtml = '<!doctype html><html lang="en"><head><title>Just a moment...</title><meta name="robots" content="noindex,nofollow"></head><body><p>Verify you are human before continuing.</p></body></html>';
+    if (path === '/waf-challenge-403/' || path === '/docs/waf-challenge-403/') {
+      res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cf-mitigated': 'challenge' });
+      res.end(challengeHtml);
+      return;
+    }
+    if (path === '/challenge-200/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(challengeHtml);
+      return;
+    }
+    if (path === '/plain-403/' || path === '/rate-limited-429/') {
+      res.writeHead(path === '/plain-403/' ? 403 : 429, { 'content-type': 'text/plain' });
+      res.end('refused');
+      return;
+    }
+    if (path === '/server-error-500/') {
+      res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><title>Internal Server Error</title></head><body><p>Something broke.</p></body></html>');
+      return;
+    }
+
+    if (path === '/yoast-default/' || path === '/snippet-capped/') {
+      const robotsMeta = path === '/yoast-default/'
+        ? 'index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1'
+        : 'index, follow, max-snippet:160';
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html lang="en"><head><title>Plugin Defaults</title><meta name="robots" content="${robotsMeta}"></head><body><main><h1>Plugin Default Robots Meta</h1><p>This server-rendered page ships the robots meta that popular SEO plugins emit by default, where max-snippet:-1 explicitly means that snippets are not limited at all, alongside complete product parameters, certification numbers, and warranty terms inside the initial HTML payload.</p><p data-nosnippet>Internal cookie notice that should stay out of snippets.</p></main></body></html>`);
       return;
     }
 
@@ -241,7 +282,9 @@ test('CLI detects HTML fallback masquerading as /llms.txt and flags SPA page in 
     const report = JSON.parse(io.getOut());
     assert.equal(report.alternates.llmsTxt.state, 'invalid');
     assert.equal(report.pages.length, 2);
-    assert.equal(report.readiness.score, 75);
+    assert.equal(report.readiness.score, 25);
+    assert.equal(report.readiness.status, 'blocked');
+    assert.equal(report.readiness.lowestPage.cappedBy, 'MAIN_CONTENT');
     assert.ok(report.readiness.lowestPage.url.endsWith('/spa-only/'));
   } finally {
     await srv.close();
@@ -253,4 +296,160 @@ test('CLI rejects invalid flags with exit code 2', async () => {
   const code = await runCli(['https://example.com', '--json', '--md'], io);
   assert.equal(code, 2);
   assert.ok(io.getErr().includes('Cannot combine'));
+});
+
+function startRedirectServer(targetOrigin) {
+  // Simulates example.com -> www.example.com: every path 301s to another origin.
+  const server = http.createServer((req, res) => {
+    res.writeHead(301, { location: `${targetOrigin}${req.url}` });
+    res.end();
+  });
+  return new Promise(resolve => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        origin: `http://127.0.0.1:${server.address().port}`,
+        close: () => new Promise(r => server.close(r)),
+      });
+    });
+  });
+}
+
+test('max-snippet:-1 (unlimited), positive caps, and data-nosnippet do not count as snippet restrictions', async () => {
+  const srv = await startFixtureServer('healthy');
+  try {
+    for (const path of ['/yoast-default/', '/snippet-capped/']) {
+      const io = createMemoryIO();
+      const code = await runCli([`${srv.origin}${path}`, '--allow-private', '--json', '--fail-below', '100'], io);
+      assert.equal(code, 0, path);
+      const report = JSON.parse(io.getOut());
+      assert.equal(report.readiness.score, 100, path);
+      const ids = report.pages[0].findings.map(f => f.id);
+      assert.ok(!ids.includes('INDEXING_SNIPPET_RESTRICTED'), path);
+      assert.ok(ids.includes('INDEXING_ALLOW'), path);
+      assert.deepEqual(report.pages[0].indexing.snippetRestrictions, []);
+      assert.equal(report.pages[0].indexing.dataNosnippetCount, 1);
+    }
+
+    const capped = createMemoryIO();
+    await runCli([`${srv.origin}/snippet-capped/`, '--allow-private', '--json'], capped);
+    const cappedReport = JSON.parse(capped.getOut());
+    assert.equal(cappedReport.pages[0].indexing.snippetLimits.length, 1);
+    assert.ok(cappedReport.pages[0].findings.find(f => f.id === 'INDEXING_ALLOW').evidence.includes('max-snippet:160'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('cross-origin redirect scopes sitemap discovery and sampling to the final origin', async () => {
+  const srv = await startFixtureServer('healthy');
+  const apex = await startRedirectServer(srv.origin);
+  try {
+    const io = createMemoryIO();
+    const code = await runCli([`${apex.origin}/docs/public/specs/`, '--allow-private', '--sitemap-sample', '1', '--json'], io);
+    assert.equal(code, 0);
+    const report = JSON.parse(io.getOut());
+    assert.equal(report.origin, apex.origin);
+    assert.equal(report.siteOrigin, srv.origin);
+    assert.equal(report.pages[0].finalUrl, `${srv.origin}/docs/public/specs/`);
+    assert.equal(report.robotsTxt.url, `${srv.origin}/robots.txt`);
+    assert.equal(report.sitemap.listedUrlCount, 2);
+    assert.equal(report.sitemap.outOfScopeCount, 0);
+    assert.equal(report.limits.sitemapSampleExecuted, 1);
+    assert.equal(report.pages.length, 2);
+    assert.ok(report.pages[1].url.startsWith(srv.origin));
+    assert.ok(!report.siteFindings.some(f => f.id === 'SITEMAP_MISSING_OR_EMPTY' || f.id === 'SITEMAP_SAMPLE_EMPTY'));
+    assert.equal(report.alternates.llmsTxt.url, `${srv.origin}/llms.txt`);
+    // Robots policy of the serving origin still applies to the redirected page.
+    const oaiSearch = report.pages[0].robots.matrix.find(b => b.token === 'OAI-SearchBot');
+    assert.equal(oaiSearch.decision, 'allow');
+
+    const blocked = createMemoryIO();
+    await runCli([`${apex.origin}/docs/private/`, '--allow-private', '--json'], blocked);
+    const blockedReport = JSON.parse(blocked.getOut());
+    assert.equal(blockedReport.readiness.score, 0);
+    assert.ok(blockedReport.pages[0].findings.some(f => f.id === 'ROBOTS_DISALLOW_AFTER_REDIRECT' || (f.id === 'ROBOTS_ALLOW' && f.severity === 'fail')));
+  } finally {
+    await apex.close();
+    await srv.close();
+  }
+});
+
+test('reports SITEMAP_SAMPLE_EMPTY when --sitemap-sample is requested but nothing can be sampled', async () => {
+  const srv = await startFixtureServer('sitemap-foreign-origin');
+  try {
+    const io = createMemoryIO();
+    const code = await runCli([`${srv.origin}/docs/public/specs/`, '--allow-private', '--sitemap-sample', '2', '--json'], io);
+    assert.equal(code, 0);
+    const report = JSON.parse(io.getOut());
+    assert.equal(report.limits.sitemapSampleRequested, 2);
+    assert.equal(report.limits.sitemapSampleExecuted, 0);
+    assert.equal(report.sitemap.outOfScopeCount, 2);
+    const sampleEmpty = report.siteFindings.find(f => f.id === 'SITEMAP_SAMPLE_EMPTY');
+    assert.ok(sampleEmpty);
+    assert.equal(sampleEmpty.severity, 'warn');
+    const missing = report.siteFindings.find(f => f.id === 'SITEMAP_MISSING_OR_EMPTY');
+    assert.ok(missing.evidence.includes('different scheme or host'));
+
+    // Without --sitemap-sample the extra finding stays silent.
+    const quiet = createMemoryIO();
+    await runCli([`${srv.origin}/docs/public/specs/`, '--allow-private', '--json'], quiet);
+    assert.ok(!JSON.parse(quiet.getOut()).siteFindings.some(f => f.id === 'SITEMAP_SAMPLE_EMPTY'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('bot mitigation served to the audit user-agent leaves the score undetermined instead of blocked', async () => {
+  const srv = await startFixtureServer('healthy');
+  try {
+    const expectations = [
+      ['/waf-challenge-403/', 'PROBABLE_CHALLENGE_PAGE'],
+      ['/challenge-200/', 'PROBABLE_CHALLENGE_PAGE'],
+      ['/plain-403/', 'AUDIT_FETCH_BLOCKED'],
+      ['/rate-limited-429/', 'AUDIT_FETCH_BLOCKED'],
+    ];
+    for (const [path, findingId] of expectations) {
+      const io = createMemoryIO();
+      const code = await runCli([`${srv.origin}${path}`, '--allow-private', '--json', '--fail-below', '50'], io);
+      assert.equal(code, 2, path); // inconclusive gate, not a confirmed failure
+      const report = JSON.parse(io.getOut());
+      assert.equal(report.readiness.score, null, path);
+      assert.equal(report.readiness.status, 'undetermined', path);
+      const page = report.pages[0];
+      assert.equal(page.readiness.unknownCheck, 'HTTP_DELIVERY', path);
+      const finding = page.findings.find(f => f.id === findingId);
+      assert.ok(finding, path);
+      assert.equal(finding.severity, 'warn', path);
+      assert.ok(finding.evidence.includes('does not prove that OAI-SearchBot is blocked'), path);
+      // The challenge page's own noindex meta must not be reported as the site's indexing policy.
+      assert.ok(!page.findings.some(f => f.severity === 'fail'), path);
+      assert.ok(!page.findings.some(f => f.id === 'INDEXING_NOINDEX' || f.id === 'HTTP_NON_2XX'), path);
+      assert.ok(page.http.auditMitigation, path);
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('confirmed failures stay confirmed: 5xx responses and robots blocks still score 0', async () => {
+  const srv = await startFixtureServer('healthy');
+  try {
+    const down = createMemoryIO();
+    const downCode = await runCli([`${srv.origin}/server-error-500/`, '--allow-private', '--json', '--fail-below', '50'], down);
+    assert.equal(downCode, 1);
+    const downReport = JSON.parse(down.getOut());
+    assert.equal(downReport.readiness.score, 0);
+    assert.ok(downReport.pages[0].findings.some(f => f.id === 'HTTP_NON_2XX' && f.severity === 'fail'));
+
+    // robots.txt disallows /docs/ for OAI-SearchBot: that block is confirmed even though the
+    // audit request itself was challenged.
+    const both = createMemoryIO();
+    const bothCode = await runCli([`${srv.origin}/docs/waf-challenge-403/`, '--allow-private', '--json', '--fail-below', '50'], both);
+    assert.equal(bothCode, 1);
+    const bothReport = JSON.parse(both.getOut());
+    assert.equal(bothReport.readiness.score, 0);
+    assert.equal(bothReport.readiness.lowestPage.blocker, 'ROBOTS_ALLOW');
+  } finally {
+    await srv.close();
+  }
 });

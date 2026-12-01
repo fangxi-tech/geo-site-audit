@@ -10,37 +10,60 @@ Built around one concrete question a CI run can verify reliably:
 
 ## Quick Start
 
-### 1. Run one command
+Requires Node.js 20 or newer. There is nothing to install: the CLI has no npm dependencies.
+
+### 1. Clone and run one command
 
 ```bash
-node bin/geo-site-audit.js https://example.com/docs/public/specs/ --bot OAI-SearchBot
+git clone https://github.com/fangxi-tech/geo-site-audit.git
+cd geo-site-audit
+node bin/geo-site-audit.js https://example.com/docs/specs/ --bot OAI-SearchBot
 ```
 
-### 2. Inspect a realistic finding with matched evidence
+### 2. Read the finding with its matched rule and line number
+
+Excerpt of the output when `/robots.txt` blocks the page for the evaluated bot:
 
 ```text
---- Page: https://example.com/docs/private-specs/ (Score: 0 / 100) ---
+Readiness Index   : 0 / 100 [blocked]
+
+--- Page: https://example.com/docs/specs/ (Score: 0 / 100) ---
   [FAIL]    ROBOTS_ALLOW
             Robots policy blocks OAI-SearchBot
-            Evidence : User-agent: oai-searchbot -> Disallow: /docs/ (line 6)
+            Evidence : User-agent: oai-searchbot -> Disallow: /docs/ (line 2)
             Fix      : Add an explicit Allow rule for OAI-SearchBot covering this path in /robots.txt if you want this URL indexed by AI search.
 
 --- AI Crawler Policy Matrix (from /robots.txt) ---
-  OAI-SearchBot      search           ALLOW     Allow: /docs/public/ (line 5)
-  GPTBot             training         DISALLOW  Disallow: / (line 16)
+  OAI-SearchBot      search           DISALLOW  Disallow: /docs/ (line 2)
+  GPTBot             training         DISALLOW  Disallow: / (line 5)
 ```
 
-### 3. Apply the targeted fix
+### 3. Apply the targeted fix and re-run
 
-Update `/robots.txt` using RFC 9309 longest-prefix precedence so public documentation is open to search crawlers while keeping model training opt-outs independent (see [`templates/robots.txt`](./templates/robots.txt)):
+RFC 9309 applies the longest matching rule, so one more specific `Allow` opens the public page while the rest of `/docs/` and the training opt-out stay untouched (full template: [`templates/robots.txt`](./templates/robots.txt)):
 
 ```txt
 User-agent: OAI-SearchBot
-Allow: /docs/public/
+Allow: /docs/specs/
 Disallow: /docs/
 
 User-agent: GPTBot
 Disallow: /
+```
+
+The same command now reports:
+
+```text
+Readiness Index   : 100 / 100 [ready]
+
+--- Page: https://example.com/docs/specs/ (Score: 100 / 100) ---
+  [PASS]    ROBOTS_ALLOW
+            Robots policy allows OAI-SearchBot
+            Evidence : User-agent: oai-searchbot -> Allow: /docs/specs/ (line 2)
+
+--- AI Crawler Policy Matrix (from /robots.txt) ---
+  OAI-SearchBot      search           ALLOW     Allow: /docs/specs/ (line 2)
+  GPTBot             training         DISALLOW  Disallow: / (line 6)
 ```
 
 Blocking training bots (`GPTBot`, `ClaudeBot`) carries **zero** search-readiness penalty.
@@ -49,9 +72,9 @@ Blocking training bots (`GPTBot`, `ClaudeBot`) carries **zero** search-readiness
 
 1. **Fetch & Crawler Access (RFC 9309)**: Evaluates `/robots.txt` with longest-prefix octet matching, `Allow` tie-breaking, wildcards `*`, terminal `$`, percent-encoding preservation (`/a%2Fb` vs `/a/b`), UTF-8/BOM/CRLF handling, and separates observed HTTP access from simulated bot policies.
 2. **Initial-HTML Readability**: Custom zero-dependency HTML tokenizer (handling quoted `>` in attributes, comments, entities, and raw script/style blocks) + `Intl.Segmenter` word-unit measurement across English and Chinese. Flags `POSSIBLE_JS_SHELL` only when dual signals agree (empty app mount root + thin text), and separates challenge/login walls.
-3. **Indexing & Page Identity**: Parses HTTP `X-Robots-Tag` headers, HTML `<meta name="robots">` / bot-scoped directives, `nosnippet` / `data-nosnippet`, HTTP + HTML canonicals (detecting conflicts & cross-domain targets), `<html lang>`, and `hreflang`.
+3. **Indexing & Page Identity**: Parses HTTP `X-Robots-Tag` headers, HTML `<meta name="robots">` / bot-scoped directives, page-level snippet blocks (`nosnippet` / `max-snippet:0`; `max-snippet:-1` and positive caps are not treated as blocks, `data-nosnippet` is reported descriptively), HTTP + HTML canonicals (detecting conflicts & cross-domain targets), and `<html lang>`. `hreflang` declarations are collected in the JSON report but not yet validated.
 4. **Structured Data (Schema.org JSON-LD)**: Parses each `<script type="application/ld+json">` block independently with `@graph`, top-level array, `@type` array, and local `@id` resolution plus documented field profiles.
-5. **Sitemap Discovery**: Follows `Sitemap:` directives with `/sitemap.xml` fallback; handles `<urlset>`, `<sitemapindex>`, XML namespaces, `.gz` decompression with byte limits, cycle detection, and deterministic prefix-balanced sampling (`--sitemap-sample`).
+5. **Sitemap Discovery**: Follows `Sitemap:` directives with `/sitemap.xml` fallback; handles `<urlset>`, `<sitemapindex>`, XML namespaces, `.gz` decompression with byte limits, cycle detection, and deterministic prefix-balanced sampling (`--sitemap-sample`). When the supplied URL redirects to another origin (`example.com` → `www.example.com`), discovery and sampling follow the final origin.
 6. **Citation Evidence (Descriptive)**: Extracts visible publication/update dates (ignoring bare copyright years), labeled HTML `<table>` specs (`<th>`/`<td>`), author tags, and external reference links — outside the numeric score.
 7. **Alternate Representations (Optional)**: Checks `/llms.txt`, `/llms-full.txt`, `<link rel="alternate" type="text/markdown">`, and RSS/Atom feeds, catching `200 OK` SPA HTML fallbacks posing as plain text or XML.
 
@@ -89,6 +112,8 @@ See [`examples/github-actions.yml`](./examples/github-actions.yml) and [`action.
 
 - **Four equally weighted core checks** (25 pts pass / 12.5 warn / 0 fail): `HTTP_DELIVERY`, `ROBOTS_ALLOW`, `INDEXING_ALLOW`, `MAIN_CONTENT`.
 - Any confirmed access or indexing blocker (`HTTP_DELIVERY`, `ROBOTS_ALLOW`, or `INDEXING_ALLOW` = `fail`) sets the page score to `0`.
+- `MAIN_CONTENT` = `fail` (JavaScript shell or login wall) caps the page score at `25`: a page that can be fetched but exposes no copy in its initial HTML is not mostly ready.
+- A `403` / `429` or bot challenge served to the audit user-agent leaves the score **undetermined** (`null`; exit code `2` with `--fail-below`). It shows how the edge treats this client, not whether a search crawler is blocked.
 - When sampling multiple pages (`--sitemap-sample N`), the site score reports the **lowest sampled page score and its URL**.
 - **Scope caveat**: Technical readiness verifies initial-HTML fetchability and readability only. It does not execute client-side JavaScript, verify edge WAF behavior for vendor IPs, or guarantee rankings/citations in any AI engine.
 

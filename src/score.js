@@ -4,6 +4,8 @@
 // - Blocking training bots, missing optional files (llms.txt), or citation style NEVER penalize this score.
 // - Confirmed access or indexing blocker sets page score to 0.
 // - An unknown core check (without a confirmed blocker) leaves page score undetermined (null).
+// - MAIN_CONTENT = fail (JavaScript shell or login wall) caps the page at 25: the page can be
+//   fetched, but there is nothing in the initial HTML to read or cite.
 
 const POINTS = {
   pass: 25,
@@ -19,6 +21,9 @@ export const CORE_CHECK_IDS = [
 ];
 
 const BLOCKER_IDS = new Set(['HTTP_DELIVERY', 'ROBOTS_ALLOW', 'INDEXING_ALLOW']);
+
+/** Ceiling applied when the initial HTML carries no extractable main content. */
+export const MAIN_CONTENT_FAIL_CAP = 25;
 
 /**
  * Compute page-level Initial-HTML Readiness score from the 4 core check statuses.
@@ -57,11 +62,14 @@ export function scorePage(coreChecks) {
   }
 
   const total = breakdown.reduce((sum, item) => sum + (item.points ?? 0), 0);
-  const rounded = Math.round(total * 10) / 10;
+  const contentFailed = coreChecks.MAIN_CONTENT === 'fail';
+  const capped = contentFailed ? Math.min(total, MAIN_CONTENT_FAIL_CAP) : total;
+  const rounded = Math.round(capped * 10) / 10;
   return {
     score: rounded,
     status: rounded >= 85 ? 'ready' : rounded >= 50 ? 'needs-attention' : 'blocked',
     blocker: null,
+    cappedBy: contentFailed ? 'MAIN_CONTENT' : null,
     breakdown,
   };
 }
@@ -112,7 +120,7 @@ export function aggregateSiteScore(pageResults) {
   return {
     score: lowest.readiness.score,
     status: lowest.readiness.status,
-    lowestPage: { url: lowest.url, score: lowest.readiness.score },
+    lowestPage: { url: lowest.url, score: lowest.readiness.score, ...(lowest.readiness.cappedBy ? { cappedBy: lowest.readiness.cappedBy } : {}) },
     averageScore: computeAverage(pageResults),
     evaluatedPages: pageResults.length,
   };
